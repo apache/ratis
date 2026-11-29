@@ -25,18 +25,22 @@ import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.rpc.CallId;
+import org.apache.ratis.util.Preconditions;
+
+import java.util.concurrent.Semaphore;
 
 /** Interface for testing raft client. */
 public interface RaftClientTestUtil {
   static void assertAsyncRequestSemaphore(RaftClient client, int expectedAvailablePermits, int expectedQueueLength) {
-    ((RaftClientImpl) client).getOrderedAsync(null)
-        .assertRequestSemaphore(expectedAvailablePermits, expectedQueueLength);
+    assertAsyncRequestSemaphore(client, null, expectedAvailablePermits, expectedQueueLength);
   }
 
+  /** Assert the request semaphore for the given server, where null means the entire group. */
   static void assertAsyncRequestSemaphore(RaftClient client, RaftPeerId server,
       int expectedAvailablePermits, int expectedQueueLength) {
-    ((RaftClientImpl) client).getOrderedAsync(null)
-        .assertRequestSemaphore(server, expectedAvailablePermits, expectedQueueLength);
+    final Semaphore semaphore = ((RaftClientImpl) client).getOrderedAsync(null).getRequestSemaphore(server);
+    Preconditions.assertSame(expectedAvailablePermits, semaphore.availablePermits(), "availablePermits");
+    Preconditions.assertSame(expectedQueueLength, semaphore.getQueueLength(), "queueLength");
   }
 
   static ClientInvocationId getClientInvocationId(RaftClient client) {

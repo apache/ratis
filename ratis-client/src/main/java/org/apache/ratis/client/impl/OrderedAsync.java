@@ -297,14 +297,8 @@ public final class OrderedAsync {
         LOG, () -> "Failed* to retry " + pending);
   }
 
-  void assertRequestSemaphore(int expectedAvailablePermits, int expectedQueueLength) {
-    assertRequestSemaphore(null, expectedAvailablePermits, expectedQueueLength);
-  }
-
-  /** Assert the semaphore of the window for the given target, where null means the leader. */
-  void assertRequestSemaphore(RaftPeerId target, int expectedAvailablePermits, int expectedQueueLength) {
-    final Semaphore semaphore = getSlidingWindow(target).getSemaphore();
-    Preconditions.assertSame(expectedAvailablePermits, semaphore.availablePermits(), "availablePermits");
-    Preconditions.assertSame(expectedQueueLength, semaphore.getQueueLength(), "queueLength");
+  /** @return the request semaphore for the given target, where null means the entire group. */
+  Semaphore getRequestSemaphore(RaftPeerId target) {
+    return getSlidingWindow(target).getSemaphore();
   }
 }
