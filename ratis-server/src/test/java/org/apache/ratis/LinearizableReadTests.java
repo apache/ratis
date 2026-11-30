@@ -59,6 +59,7 @@ import static org.apache.ratis.ReadOnlyRequestTests.assertReplyAtLeast;
 import static org.apache.ratis.ReadOnlyRequestTests.assertReplyExact;
 import static org.apache.ratis.ReadOnlyRequestTests.retrieve;
 import static org.apache.ratis.server.RaftServerConfigKeys.Read.Option.LINEARIZABLE;
+import static org.apache.ratis.server.impl.RaftServerTestUtil.readIndexAsync;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
@@ -179,7 +180,7 @@ public abstract class LinearizableReadTests<CLUSTER extends MiniRaftCluster>
 
         f0Replies.add(new Reply(count, c0.async().sendReadOnly(QUERY, f0)));
         f1Replies.add(new Reply(count, c1.async().sendReadOnly(QUERY, f1)));
-        f0ReadIndexes.add(followers.get(0).readIndexAsync());
+        f0ReadIndexes.add(readIndexAsync(followers.get(0)));
       }
 
       for (int i = 0; i < n; i++) {
@@ -207,7 +208,7 @@ public abstract class LinearizableReadTests<CLUSTER extends MiniRaftCluster>
       return null;
     }, 10, ONE_SECOND, follower.getId() + " leader unknown", null);
 
-    final CompletableFuture<Long> read = follower.readIndexAsync();
+    final CompletableFuture<Long> read = readIndexAsync(follower);
     final CompletionException exception = Assertions.assertThrows(CompletionException.class, read::join);
     Assertions.assertInstanceOf(ReadIndexException.class, exception.getCause());
   }

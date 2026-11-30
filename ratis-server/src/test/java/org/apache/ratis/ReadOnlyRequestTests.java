@@ -53,6 +53,9 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.apache.ratis.server.impl.RaftServerTestUtil.readIndexAsync;
+import static org.apache.ratis.server.impl.RaftServerTestUtil.readOnlyAsync;
+
 public abstract class ReadOnlyRequestTests<CLUSTER extends MiniRaftCluster>
   extends BaseTest
   implements MiniRaftCluster.Factory.Get<CLUSTER> {
@@ -104,15 +107,15 @@ public abstract class ReadOnlyRequestTests<CLUSTER extends MiniRaftCluster>
           continue;
         }
         final LinkedBlockingQueue<Runnable> queries = new LinkedBlockingQueue<>();
-        final CompletableFuture<Message> read = server.readOnlyAsync(QUERY, queries::add);
+        final CompletableFuture<Message> read = readOnlyAsync(server, client.getId(),
+            RaftClientRequest.readRequestType().getRead(), QUERY, queries::add);
         final Runnable query = queries.poll(5, TimeUnit.SECONDS);
         Assertions.assertNotNull(query);
         Assertions.assertFalse(read.isDone());
         query.run();
         Assertions.assertEquals(1, retrieve(read.get(5, TimeUnit.SECONDS)));
-        Assertions.assertEquals(1, retrieve(server.readOnlyAsync(QUERY).get(5, TimeUnit.SECONDS)));
-        Assertions.assertEquals(1, retrieve(server.readOnlyAsync(client.getId(),
-            RaftClientRequest.readAfterWriteConsistentRequestType().getRead(), QUERY).get(5, TimeUnit.SECONDS)));
+        Assertions.assertEquals(1, retrieve(readOnlyAsync(server, client.getId(),
+            RaftClientRequest.readAfterWriteConsistentRequestType().getRead(), QUERY, null).get(5, TimeUnit.SECONDS)));
       }
     }
   }
@@ -126,13 +129,13 @@ public abstract class ReadOnlyRequestTests<CLUSTER extends MiniRaftCluster>
         for (int i = 1; i <= 10; i++) {
           assertReplyExact(i, client.io().send(INCREMENT));
           assertReplyExact(i, client.io().sendReadOnly(QUERY));
-          leader.readIndexAsync().get();
+          readIndexAsync(leader).get();
           Assertions.assertEquals(i, retrieve(leader.getStateMachine().query(QUERY).get()));
         }
       }
       // Local ReadIndex also works on followers with the default read option.
       final RaftServer.Division follower = cluster.getFollowers().get(0);
-      final long readIndex = follower.readIndexAsync().get();
+      final long readIndex = readIndexAsync(follower).get();
       Assertions.assertTrue(follower.getInfo().getLastAppliedIndex() >= readIndex);
       Assertions.assertEquals(10, retrieve(follower.getStateMachine().query(QUERY).get()));
     } finally {
@@ -195,7 +198,7 @@ public abstract class ReadOnlyRequestTests<CLUSTER extends MiniRaftCluster>
             () -> client.io().sendReadOnly(QUERY));
         Assertions.assertTrue(e.getMessage().contains("Failed fast"), () -> "Unexpected exception: " + e);
         final CompletionException localException = Assertions.assertThrows(CompletionException.class,
-            () -> leader.readIndexAsync().join());
+            () -> readIndexAsync(leader).join());
         Assertions.assertInstanceOf(ReadException.class, localException.getCause());
         Assertions.assertTrue(localException.getCause().getMessage().contains("Failed fast"));
       } finally {
@@ -288,7 +291,7 @@ public abstract class ReadOnlyRequestTests<CLUSTER extends MiniRaftCluster>
         // This reader is a different client, so global consistency must include the pending write.
         Assertions.assertEquals(followerId, followerClient.getLeaderId());
         final CompletableFuture<RaftClientReply> pendingRead = followerClient.async().sendReadAfterWrite(QUERY, true);
-        final CompletableFuture<Long> pendingReadIndex = follower.readIndexAsync(leaderClient.getId(),
+        final CompletableFuture<Long> pendingReadIndex = readIndexAsync(follower, leaderClient.getId(),
             RaftClientRequest.readAfterWriteConsistentRequestType().getRead());
         Assertions.assertFalse(pendingRead.isDone(), () -> "pendingRead=" + pendingRead);
         Assertions.assertFalse(pendingReadIndex.isDone(), () -> "pendingReadIndex=" + pendingReadIndex);
@@ -297,7 +300,7 @@ public abstract class ReadOnlyRequestTests<CLUSTER extends MiniRaftCluster>
         try {
           // Let the leader advance its applied/replied index so pending ReadIndex heartbeats can complete.
           stateMachine.allowWrite.countDown();
-          final CompletableFuture<Long> readIndex = follower.readIndexAsync();
+          final CompletableFuture<Long> readIndex = readIndexAsync(follower);
           final CompletionException localException = Assertions.assertThrows(CompletionException.class, readIndex::join);
           assertSnapshotInstallationReadException(localException);
           assertSnapshotInstallationReadException(Assertions.assertThrows(CompletionException.class,
@@ -330,7 +333,7 @@ public abstract class ReadOnlyRequestTests<CLUSTER extends MiniRaftCluster>
       final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
       cluster.killServer(leader.getId());
 
-      Assertions.assertThrows(ServerNotReadyException.class, leader::readIndexAsync);
+      Assertions.assertThrows(ServerNotReadyException.class, () -> readIndexAsync(leader));
     });
   }
 
