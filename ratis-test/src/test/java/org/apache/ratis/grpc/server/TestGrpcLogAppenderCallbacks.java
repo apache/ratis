@@ -50,6 +50,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
@@ -133,6 +134,26 @@ public class TestGrpcLogAppenderCallbacks {
         new GrpcLogAppender.AppendEntriesRequest(request(callId), destination, metrics);
     request.startRequestTimer();
     pending.put(request);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"SUCCESS,1,false", "SUCCESS,2,true", "SUCCESS,3,false",
+      "INCONSISTENCY,1,false", "INCONSISTENCY,2,true", "INCONSISTENCY,3,false",
+      "NOT_LEADER,1,false", "NOT_LEADER,2,false", "NOT_LEADER,3,false"})
+  public void testLeaseAcknowledgementRequiresCurrentTerm(AppendResult result, long term, boolean acknowledged) {
+    final GrpcLogAppender.AppendEntriesRequest request = new GrpcLogAppender.AppendEntriesRequest(
+        request(1).toBuilder().setLeaderTerm(2).build(), destination, metrics);
+    request.startRequestTimer();
+    pending.put(request);
+    clearInvocations(follower);
+    responses.onNext(AppendEntriesReplyProto.newBuilder().setResult(result).setTerm(term)
+        .setServerReply(RaftRpcReplyProto.newBuilder().setCallId(1)).build());
+    verify(follower).updateLastRpcResponseTime();
+    if (acknowledged) {
+      verify(follower).updateLastRespondedAppendEntriesSendTime(request.getSendTime());
+    } else {
+      verify(follower, never()).updateLastRespondedAppendEntriesSendTime(any());
+    }
   }
 
   @ParameterizedTest

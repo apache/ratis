@@ -19,25 +19,82 @@ package org.apache.ratis.server.leader;
 
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto;
+import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto.AppendResult;
+import org.apache.ratis.proto.RaftProtos.AppendEntriesRequestProto;
 import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.server.RaftServer;
+import org.apache.ratis.server.RaftServerRpc;
 import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.statemachine.StateMachine;
 import org.apache.ratis.util.Timestamp;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongUnaryOperator;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class TestLogAppenderDefault {
   private static final RaftPeerId FOLLOWER_ID = RaftPeerId.valueOf("follower");
+
+  @ParameterizedTest
+  @CsvSource({"SUCCESS,1,false", "SUCCESS,2,true", "SUCCESS,3,false",
+      "INCONSISTENCY,1,false", "INCONSISTENCY,2,true", "INCONSISTENCY,3,false",
+      "NOT_LEADER,1,false", "NOT_LEADER,2,false", "NOT_LEADER,3,false"})
+  @Timeout(10)
+  void leaseAcknowledgementRequiresCurrentTerm(AppendResult result, long term, boolean renewsLease) throws Exception {
+    final LeaderState leaderState = mock(LeaderState.class);
+    final TestFollowerInfo follower = new TestFollowerInfo(8, 4);
+    final Timestamp acknowledged = follower.getLastRespondedAppendEntriesSendTime();
+    final Timestamp responded = follower.getLastRpcResponseTime();
+    final LogAppenderDefault appender = spy(newLogAppender(leaderState, follower));
+    final RaftServerRpc rpc = mock(RaftServerRpc.class);
+    when(appender.getServer().getRaftServer().getServerRpc()).thenReturn(rpc);
+    final AppendEntriesRequestProto request = AppendEntriesRequestProto.newBuilder().setLeaderTerm(2).build();
+    final AppendEntriesReplyProto reply = AppendEntriesReplyProto.newBuilder()
+        .setResult(result).setTerm(term).setNextIndex(8).build();
+    when(rpc.appendEntries(any())).thenReturn(reply);
+    final AtomicBoolean running = new AtomicBoolean(true);
+    doAnswer(invocation -> running.get()).when(appender).isRunning();
+    doReturn(true).when(appender).shouldSendAppendEntries();
+    doReturn(null).when(appender).shouldInstallSnapshot();
+    doReturn(request).when(appender).newAppendEntriesRequest(anyLong(), anyBoolean());
+    doAnswer(invocation -> {
+      running.set(false);
+      return null;
+    }).when(leaderState).onAppendEntriesReply(appender, reply);
+
+    appender.run();
+
+    if (renewsLease) {
+      Assertions.assertTrue(follower.getLastRespondedAppendEntriesSendTime().compareTo(acknowledged) > 0,
+          "A follower accepting the current term must provide a new timestamp for lease renewal");
+    } else {
+      Assertions.assertEquals(acknowledged, follower.getLastRespondedAppendEntriesSendTime(),
+          "A rejected or term-mismatched AppendEntries must not renew the leader's lease");
+    }
+    Assertions.assertTrue(follower.getLastRpcResponseTime().compareTo(responded) > 0,
+        "Every reply must update the general RPC response timestamp");
+    verify(rpc).appendEntries(request);
+    if (result == AppendResult.NOT_LEADER) {
+      verify(leaderState).onFollowerTerm(follower, term);
+    }
+  }
 
   @Test
   void heartbeatSuccessAdvancesOnlyToRequestPreviousIndex() {
@@ -162,6 +219,8 @@ class TestLogAppenderDefault {
     private long matchIndex;
     private long nextIndex;
     private long snapshotIndex;
+    private Timestamp lastRespondedAppendEntriesSendTime = Timestamp.currentTime().addTimeMs(-10000);
+    private Timestamp lastRpcResponseTime = Timestamp.currentTime().addTimeMs(-10000);
 
     private TestFollowerInfo(long nextIndex, long matchIndex) {
       this.nextIndex = nextIndex;
@@ -272,7 +331,7 @@ class TestLogAppenderDefault {
 
     @Override
     public Timestamp getLastRpcResponseTime() {
-      return Timestamp.currentTime();
+      return lastRpcResponseTime;
     }
 
     @Override
@@ -282,6 +341,7 @@ class TestLogAppenderDefault {
 
     @Override
     public void updateLastRpcResponseTime() {
+      lastRpcResponseTime = Timestamp.currentTime();
     }
 
     @Override
@@ -300,11 +360,12 @@ class TestLogAppenderDefault {
 
     @Override
     public Timestamp getLastRespondedAppendEntriesSendTime() {
-      return Timestamp.currentTime();
+      return lastRespondedAppendEntriesSendTime;
     }
 
     @Override
     public void updateLastRespondedAppendEntriesSendTime(Timestamp sendTime) {
+      lastRespondedAppendEntriesSendTime = sendTime;
     }
 
     @Override
