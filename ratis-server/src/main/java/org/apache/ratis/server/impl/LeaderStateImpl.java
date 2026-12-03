@@ -233,9 +233,10 @@ class LeaderStateImpl implements LeaderState {
     private final List<FollowerInfo> current;
     private final List<FollowerInfo> old;
 
-    CurrentOldFollowerInfos(RaftConfigurationImpl conf, List<FollowerInfo> current, List<FollowerInfo> old) {
+    CurrentOldFollowerInfos(RaftConfigurationImpl conf,
+        List<FollowerInfo> current, List<FollowerInfo> old, RaftPeerId selfId) {
       // set null when the sizes are not the same so that it will update next time.
-      this.conf = isSameSize(current, conf.getConf()) && isSameSize(old, conf.getOldConf())? conf: null;
+      this.conf = isSameSize(current, conf.getConf(), selfId) && isSameSize(old, conf.getOldConf(), selfId)? conf: null;
       this.current = Collections.unmodifiableList(current);
       this.old = old == null? null: Collections.unmodifiableList(old);
     }
@@ -253,8 +254,12 @@ class LeaderStateImpl implements LeaderState {
     }
   }
 
-  static boolean isSameSize(List<FollowerInfo> infos, PeerConfiguration conf) {
-    return conf == null? infos == null: conf.size() == infos.size();
+  static boolean isSameSize(List<FollowerInfo> infos, PeerConfiguration conf, RaftPeerId selfId) {
+    if (conf == null) {
+      return infos == null;
+    }
+    final int expectedFollowerCount = conf.size() - (conf.contains(selfId) ? 1 : 0);
+    return infos.size() == expectedFollowerCount;
   }
 
   /** Use == to compare if the confs are the same object. */
@@ -263,12 +268,19 @@ class LeaderStateImpl implements LeaderState {
   }
 
   static class FollowerInfoMap {
+    private final RaftPeerId selfId;
     private final Map<RaftPeerId, FollowerInfo> map = new ConcurrentHashMap<>();
     @SuppressWarnings({"squid:S3077"}) // Suppress volatile for generic type
     private volatile CurrentOldFollowerInfos followerInfos;
 
-    void put(RaftPeerId id, FollowerInfo info) {
-      map.put(id, info);
+    public FollowerInfoMap(RaftPeerId selfId) {
+      this.selfId = selfId;
+    }
+
+    synchronized void put(RaftPeerId id, FollowerInfo info) {
+      if (map.put(id, info) != null) {
+        followerInfos = null;
+      }
     }
 
     CurrentOldFollowerInfos getFollowerInfos(RaftConfigurationImpl conf) {
@@ -283,7 +295,7 @@ class LeaderStateImpl implements LeaderState {
     synchronized CurrentOldFollowerInfos update(RaftConfigurationImpl conf) {
       if (!isSameConf(followerInfos, conf)) { // compare again synchronized
         followerInfos = new CurrentOldFollowerInfos(conf, getFollowerInfos(conf.getConf()),
-            Optional.ofNullable(conf.getOldConf()).map(this::getFollowerInfos).orElse(null));
+            Optional.ofNullable(conf.getOldConf()).map(this::getFollowerInfos).orElse(null), selfId);
       }
       return followerInfos;
     }
@@ -331,7 +343,7 @@ class LeaderStateImpl implements LeaderState {
   @SuppressWarnings({"squid:S3077"}) // Suppress volatile for generic type
   private volatile ConfigurationStagingState stagingState;
 
-  private final FollowerInfoMap followerInfoMap = new FollowerInfoMap();
+  private final FollowerInfoMap followerInfoMap;
 
   /**
    * The list of threads appending entries to followers.
@@ -369,6 +381,7 @@ class LeaderStateImpl implements LeaderState {
   LeaderStateImpl(RaftServerImpl server) {
     this.name = ServerStringUtils.generateUnifiedName(server.getMemberId(), getClass());
     this.server = server;
+    this.followerInfoMap = new FollowerInfoMap(server.getId());
 
     final RaftProperties properties = server.getRaftServer().getProperties();
     stagingCatchupGap = RaftServerConfigKeys.stagingCatchupGap(properties);
