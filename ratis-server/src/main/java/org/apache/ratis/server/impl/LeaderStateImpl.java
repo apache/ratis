@@ -360,7 +360,7 @@ class LeaderStateImpl implements LeaderState {
   private final LeaderTracer leaderTracer;
 
   private final ReadIndexHeartbeats readIndexHeartbeats;
-  private final RaftLogIndex lastReadIndex = new RaftLogIndex("lastReadIndex", RaftLog.INVALID_LOG_INDEX);
+  private final RaftLogIndex lastReadIndex;
   private final RaftServerConfigKeys.Read.ReadIndex.Type readIndexType;
   private final Supplier<Long> readIndexSupplier;
   private final boolean leaderHeartbeatCheckEnabled;
@@ -405,6 +405,8 @@ class LeaderStateImpl implements LeaderState {
     }
 
     this.readIndexType = RaftServerConfigKeys.Read.ReadIndex.type(properties);
+    this.lastReadIndex = readIndexType == Type.COMMIT_INDEX ? null
+        : new RaftLogIndex("lastReadIndex", RaftLog.INVALID_LOG_INDEX);
     final Supplier<Long> supplier;
     switch (readIndexType) {
     case REPLIED_INDEX:
@@ -419,7 +421,7 @@ class LeaderStateImpl implements LeaderState {
     default:
       supplier = () -> server.getRaftLog().getLastCommittedIndex();
     }
-    readIndexSupplier = () -> Math.max(supplier.get(), lastReadIndex.get());
+    readIndexSupplier = lastReadIndex == null ? supplier : () -> Math.max(supplier.get(), lastReadIndex.get());
     this.leaderHeartbeatCheckEnabled = RaftServerConfigKeys.Read
         .leaderHeartbeatCheckEnabled(properties);
 
@@ -1192,6 +1194,9 @@ class LeaderStateImpl implements LeaderState {
   }
 
   void onReadCompleted() {
+    if (lastReadIndex == null) {
+      return;
+    }
     // A query can expose committed writes whose write replies (or application futures) are still pending.
     // Publish a bound after the query completes, before its result can cause a later read on another server.
     lastReadIndex.updateToMax(raftLog.getLastCommittedIndex(), info -> LOG.debug("{}: {}", name, info));
