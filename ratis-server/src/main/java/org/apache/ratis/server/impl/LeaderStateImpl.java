@@ -405,7 +405,7 @@ class LeaderStateImpl implements LeaderState {
     }
 
     this.readIndexType = RaftServerConfigKeys.Read.ReadIndex.type(properties);
-    this.lastReadIndex = readIndexType == Type.COMMIT_INDEX ? null
+    this.lastReadIndex = readIndexType != Type.REPLIED_INDEX ? null
         : new RaftLogIndex("lastReadIndex", RaftLog.INVALID_LOG_INDEX);
     final Supplier<Long> supplier;
     switch (readIndexType) {
@@ -1197,9 +1197,9 @@ class LeaderStateImpl implements LeaderState {
     if (lastReadIndex == null) {
       return;
     }
-    // A query can expose committed writes whose write replies (or application futures) are still pending.
+    // A query can expose applied writes whose replies are still held by the reply flusher.
     // Publish a bound after the query completes, before its result can cause a later read on another server.
-    lastReadIndex.updateToMax(raftLog.getLastCommittedIndex(), info -> LOG.debug("{}: {}", name, info));
+    lastReadIndex.updateToMax(server.getState().getLastAppliedIndex(), info -> LOG.debug("{}: {}", name, info));
   }
 
   /**
