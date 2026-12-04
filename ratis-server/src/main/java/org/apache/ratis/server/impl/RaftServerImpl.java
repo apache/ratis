@@ -125,6 +125,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -1173,10 +1174,56 @@ class RaftServerImpl implements RaftServer.Division,
         .orElse(null);
   }
 
-  @Override
+  /**
+   * Execute a local read-only query after applying the configured consistency checks,
+   * submitting {@link StateMachine#query(Message)} to the given executor.
+   *
+   * <p>A null executor selects the division's existing server executor, which is shared with other server work.
+   * A supplied executor remains owned by the caller. To keep queries off Ratis completion threads,
+   * use an executor that dispatches to another thread rather than executing inline or using a caller-runs policy.
+   * Applications are responsible for propagating any required thread-local context to the query thread.
+   *
+   * <p>This API does not coordinate query execution with snapshot installation.
+   * The state machine remains responsible for safe access to its query resources.
+   *
+   * <p>This is an experimental API, subject to incompatible changes and removal in future releases.
+   *
+   * @param clientId the client requesting the read; use the same ID as prior writes for read-after-write consistency.
+   * @param readRequestType the read consistency semantics.
+   * @param queryMessage the local state machine query.
+   * @param executor the query executor, or null to use the division's server executor.
+   * @return the query result, or an exceptional future if the read, query, or executor submission fails.
+   */
   public CompletableFuture<Message> readOnlyAsync(ClientId clientId, ReadRequestTypeProto readRequestType,
-      Message queryMessage) throws IOException {
-    return readRequestHandler.readOnlyAsync(clientId, readRequestType, queryMessage);
+      Message queryMessage, Executor executor) throws IOException {
+    return readRequestHandler.readOnlyAsync(clientId, readRequestType, queryMessage, executor);
+  }
+
+  /**
+   * Establish a read barrier without executing a state machine query.
+   * The returned future completes with the confirmed ReadIndex only after that index has been applied locally.
+   * This API uses the existing ReadIndex configuration regardless of the configured
+   * {@link RaftServerConfigKeys.Read.Option}.
+   *
+   * <p>For read-after-write consistency, use the same client ID as the prior writes and set
+   * {@code readAfterWriteConsistent} in {@code readRequestType}.
+   * The existing ReadIndex and local apply-wait timeouts apply; this API does not introduce an overall timeout.
+   * Cancelling or timing out the returned future does not cancel shared work or other readers.
+   *
+   * <p>Embedded callers can wait for this future and then execute their local query on the calling thread,
+   * or use an asynchronous continuation with an application executor. Non-async continuations may execute on
+   * Ratis completion threads, so attaching a query that way does not isolate query execution from the barrier.
+   *
+   * <p>This is an experimental API, subject to incompatible changes and removal in future releases.
+   *
+   * @param clientId the client requesting the read barrier.
+   * @param readRequestType the read consistency semantics.
+   * @return the confirmed ReadIndex, which may be less than the current local applied index.
+   * @throws IllegalArgumentException if {@code preferNonLinearizable} is set.
+   */
+  public CompletableFuture<Long> readIndexAsync(ClientId clientId, ReadRequestTypeProto readRequestType)
+      throws IOException {
+    return readRequestHandler.readIndexAsync(clientId, readRequestType);
   }
 
   @Override
