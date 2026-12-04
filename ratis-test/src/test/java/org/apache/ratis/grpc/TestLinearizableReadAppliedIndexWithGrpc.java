@@ -17,7 +17,23 @@
  */
 package org.apache.ratis.grpc;
 
+import org.apache.ratis.RaftTestUtil;
+import org.apache.ratis.ReadOnlyRequestTests.CounterStateMachine;
+import org.apache.ratis.client.RaftClient;
+import org.apache.ratis.protocol.RaftClientReply;
+import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.concurrent.TimeUnit;
+
+import static org.apache.ratis.ReadOnlyRequestTests.INCREMENT;
+import static org.apache.ratis.ReadOnlyRequestTests.QUERY;
+import static org.apache.ratis.ReadOnlyRequestTests.assertReplyExact;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TestLinearizableReadAppliedIndexWithGrpc
   extends TestLinearizableReadWithGrpc {
@@ -25,5 +41,32 @@ public class TestLinearizableReadAppliedIndexWithGrpc
   @Override
   public Type readIndexType() {
     return Type.APPLIED_INDEX;
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testLeaderReadAfterAppliedIndexUpdate(boolean local) throws Exception {
+    runWithNewCluster(cluster -> {
+      final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
+      final CounterStateMachine stateMachine = (CounterStateMachine)leader.getStateMachine();
+      final RaftPeerId follower = cluster.getFollowers().get(0).getId();
+      try (RaftClient writer = cluster.createClient(leader.getId());
+           RaftClient leaderReader = cluster.createClient(leader.getId());
+           RaftClient followerReader = cluster.createClient(follower)) {
+        assertReplyExact(0, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
+        assertReplyExact(0, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+        final RaftClientReply write = writer.async().send(INCREMENT).get(10, TimeUnit.SECONDS);
+        assertReplyExact(1, write);
+        assertTrue(stateMachine.getLastAppliedTermIndex().getIndex() >= write.getLogIndex(),
+            "Applied index must include the completed write and may advance for later entries");
+
+        if (local) {
+          assertEquals("1", leader.readOnlyAsync(QUERY).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+        } else {
+          assertReplyExact(1, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
+        }
+        assertReplyExact(1, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+      }
+    });
   }
 }
