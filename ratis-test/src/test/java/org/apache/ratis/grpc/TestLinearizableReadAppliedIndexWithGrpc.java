@@ -33,6 +33,7 @@ import static org.apache.ratis.ReadOnlyRequestTests.INCREMENT;
 import static org.apache.ratis.ReadOnlyRequestTests.QUERY;
 import static org.apache.ratis.ReadOnlyRequestTests.assertReplyExact;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TestLinearizableReadAppliedIndexWithGrpc
   extends TestLinearizableReadWithGrpc {
@@ -56,7 +57,8 @@ public class TestLinearizableReadAppliedIndexWithGrpc
         assertReplyExact(0, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
         final RaftClientReply write = writer.async().send(INCREMENT).get(10, TimeUnit.SECONDS);
         assertReplyExact(1, write);
-        assertEquals(write.getLogIndex(), stateMachine.getLastAppliedTermIndex().getIndex());
+        assertTrue(stateMachine.getLastAppliedTermIndex().getIndex() >= write.getLogIndex(),
+            "Applied index must include the completed write and may advance for later entries");
 
         if (local) {
           assertEquals("1", leader.readOnlyAsync(QUERY).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
