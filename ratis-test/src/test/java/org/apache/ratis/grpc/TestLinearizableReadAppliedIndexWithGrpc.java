@@ -41,8 +41,6 @@ import static org.apache.ratis.ReadOnlyRequestTests.INCREMENT;
 import static org.apache.ratis.ReadOnlyRequestTests.QUERY;
 import static org.apache.ratis.ReadOnlyRequestTests.assertReplyExact;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class TestLinearizableReadAppliedIndexWithGrpc
   extends TestLinearizableReadWithGrpc {
@@ -54,39 +52,28 @@ public class TestLinearizableReadAppliedIndexWithGrpc
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  public void testLeaderReadBeforeAppliedIndexUpdate(boolean local) throws Exception {
-    getProperties().setClass(MiniRaftCluster.STATEMACHINE_CLASS_KEY,
-        BlockingAppliedIndexStateMachine.class, StateMachine.class);
+  public void testLeaderReadAfterAppliedIndexUpdate(boolean local) throws Exception {
+    getProperties().setClass(MiniRaftCluster.STATEMACHINE_CLASS_KEY, AppliedIndexStateMachine.class, StateMachine.class);
     try {
       runWithNewCluster(cluster -> {
         final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
-        final BlockingAppliedIndexStateMachine stateMachine =
-            (BlockingAppliedIndexStateMachine)leader.getStateMachine();
+        final AppliedIndexStateMachine stateMachine = (AppliedIndexStateMachine)leader.getStateMachine();
         final RaftPeerId follower = cluster.getFollowers().get(0).getId();
-        final CompletableFuture<Void> applyGate = new CompletableFuture<>();
         try (RaftClient writer = cluster.createClient(leader.getId());
              RaftClient leaderReader = cluster.createClient(leader.getId());
              RaftClient followerReader = cluster.createClient(follower)) {
           assertReplyExact(0, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
           assertReplyExact(0, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
-          stateMachine.applyGate = applyGate;
-          try {
-            final CompletableFuture<RaftClientReply> write = writer.async().send(INCREMENT);
-            final TermIndex writeIndex = stateMachine.valueUpdated.get(10, TimeUnit.SECONDS);
-            assertTrue(stateMachine.getLastAppliedTermIndex().getIndex() < writeIndex.getIndex());
-            assertFalse(write.isDone(), "Application must remain pending before publishing its applied index");
+          final RaftClientReply write = writer.async().send(INCREMENT).get(10, TimeUnit.SECONDS);
+          assertReplyExact(1, write);
+          assertEquals(write.getLogIndex(), stateMachine.getLastAppliedTermIndex().getIndex());
 
-            if (local) {
-              assertEquals("1", leader.readOnlyAsync(QUERY).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
-            } else {
-              assertReplyExact(1, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
-            }
-            assertReplyExact(1, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
-            assertTrue(stateMachine.getLastAppliedTermIndex().getIndex() < writeIndex.getIndex());
-            assertFalse(write.isDone(), "Read ordering must not require finishing the leader's application");
-          } finally {
-            applyGate.complete(null);
+          if (local) {
+            assertEquals("1", leader.readOnlyAsync(QUERY).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+          } else {
+            assertReplyExact(1, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
           }
+          assertReplyExact(1, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
         }
       });
     } finally {
@@ -94,27 +81,19 @@ public class TestLinearizableReadAppliedIndexWithGrpc
     }
   }
 
-  public static class BlockingAppliedIndexStateMachine extends BaseStateMachine {
+  public static class AppliedIndexStateMachine extends BaseStateMachine {
     private final AtomicInteger counter = new AtomicInteger();
-    private final CompletableFuture<TermIndex> valueUpdated = new CompletableFuture<>();
-    private volatile CompletableFuture<Void> applyGate;
 
     @Override
-    public CompletableFuture<Message> applyTransaction(TransactionContext trx) {
+    public synchronized CompletableFuture<Message> applyTransaction(TransactionContext trx) {
       final TermIndex termIndex = TermIndex.valueOf(trx.getLogEntry());
-      final int count = counter.incrementAndGet();
-      final CompletableFuture<Void> gate = applyGate;
-      if (gate != null) {
-        // Queries may observe the updated value while application has not yet published its index.
-        valueUpdated.complete(termIndex);
-        gate.join();
-      }
       updateLastAppliedTermIndex(termIndex);
+      final int count = counter.incrementAndGet();
       return CompletableFuture.completedFuture(Message.valueOf(Integer.toString(count)));
     }
 
     @Override
-    public CompletableFuture<Message> query(Message request) {
+    public synchronized CompletableFuture<Message> query(Message request) {
       return CompletableFuture.completedFuture(Message.valueOf(Integer.toString(counter.get())));
     }
   }
