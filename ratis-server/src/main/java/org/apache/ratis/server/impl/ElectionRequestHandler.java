@@ -145,7 +145,7 @@ class ElectionRequestHandler {
     if (!request.hasLeaderLastEntry()) {
       // It should have a leaderLastEntry since there is a placeHolder entry.
       LOG.warn("{}: leaderLastEntry is missing in {}", getMemberId(), request);
-      return toStartLeaderElectionReplyProto(leaderId, getMemberId(), false, callId);
+      return toStartLeaderElectionReplyProto(leaderId, getMemberId(), callId, false);
     }
 
     final TermIndex leaderLastEntry = TermIndex.valueOf(request.getLeaderLastEntry());
@@ -159,23 +159,23 @@ class ElectionRequestHandler {
       server.assertLifeCycleState(LifeCycle.States.STARTING_OR_RUNNING);
       final boolean recognized = state.recognizeLeader("startLeaderElection", leaderId, leaderLastEntry.getTerm());
       if (!recognized) {
-        return toStartLeaderElectionReplyProto(leaderId, getMemberId(), false, callId);
+        return toStartLeaderElectionReplyProto(leaderId, getMemberId(), callId, false);
       }
 
       if (!server.getInfo().isFollower()) {
         LOG.warn("{} refused StartLeaderElectionRequest from {}, because role is:{}",
             getMemberId(), leaderId, server.getRole().getCurrentRole());
-        return toStartLeaderElectionReplyProto(leaderId, getMemberId(), false, callId);
+        return toStartLeaderElectionReplyProto(leaderId, getMemberId(), callId, false);
       }
 
       if (ServerState.compareLog(state.getLastEntry(), leaderLastEntry) < 0) {
         LOG.warn("{} refused StartLeaderElectionRequest from {}, because lastEntry:{} less than leaderEntry:{}",
             getMemberId(), leaderId, leaderLastEntry, state.getLastEntry());
-        return toStartLeaderElectionReplyProto(leaderId, getMemberId(), false, callId);
+        return toStartLeaderElectionReplyProto(leaderId, getMemberId(), callId, false);
       }
 
       server.changeToCandidate(true);
-      return toStartLeaderElectionReplyProto(leaderId, getMemberId(), true, callId);
+      return toStartLeaderElectionReplyProto(leaderId, getMemberId(), callId, true);
     }
   }
 }
