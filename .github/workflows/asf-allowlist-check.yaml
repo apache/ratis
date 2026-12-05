@@ -19,6 +19,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - ".github/actions/**"
       - ".github/workflows/**"
   push:
     branches-ignore:
@@ -26,6 +27,7 @@ on:
     tags:
       - '**'
     paths:
+      - ".github/actions/**"
       - ".github/workflows/**"
 
 permissions:
