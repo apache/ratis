@@ -200,7 +200,7 @@
     <testsThreadCount>4</testsThreadCount>
 
     <slf4j.version>2.0.20</slf4j.version>
-    <junit-bom.version>5.14.4</junit-bom.version>
+    <junit-bom.version>5.14.5</junit-bom.version>
     <mockito.version>4.11.0</mockito.version>
     <byte-buddy.version>1.18.17</byte-buddy.version>
     <jacoco.version>0.8.16</jacoco.version>
