@@ -51,6 +51,7 @@ jobs:
   build:
     needs:
       - cache
+    if: ${{ !cancelled() }}
     uses: $/.github/workflows/check.yaml
     with:
       script: build
@@ -80,6 +81,7 @@ jobs:
   release:
     needs:
       - cache
+    if: ${{ !cancelled() }}
     uses: $/.github/workflows/check.yaml
     with:
       script: release
@@ -102,6 +104,7 @@ jobs:
   basic:
     needs:
       - cache
+    if: ${{ !cancelled() }}
     strategy:
       matrix:
         check:
@@ -120,6 +123,7 @@ jobs:
   errorprone:
     needs:
       - cache
+    if: ${{ !cancelled() }}
     uses: $/.github/workflows/check.yaml
     with:
       java-version: '17'
@@ -131,6 +135,7 @@ jobs:
   unit:
     needs:
       - cache
+    if: ${{ !cancelled() }}
     strategy:
       matrix:
         profile:
