@@ -31,6 +31,7 @@ on:
       - '!ratis-test/src/test/resources/ssl/asf_header.txt'
       # ignore .github except this workflow and the ones used transitively
       - '.github/**'
+      - '!.github/actions/**'
       - '!.github/workflows/post-commit.yaml'
       - '!.github/workflows/ci.yaml'
       - '!.github/workflows/check.yaml'
@@ -47,6 +48,7 @@ on:
       - '!ratis-test/src/test/resources/ssl/asf_header.txt'
       # ignore .github except this workflow and the ones used transitively
       - '.github/**'
+      - '!.github/actions/**'
       - '!.github/workflows/post-commit.yaml'
       - '!.github/workflows/ci.yaml'
       - '!.github/workflows/check.yaml'

@@ -20,10 +20,12 @@ on:
     branches-ignore:
       - 'dependabot/**'
     paths:
+      - ".github/actions/**"
       - '.github/workflows/**'
       - '.github/zizmor.y*ml'
   pull_request:
     paths:
+      - ".github/actions/**"
       - '.github/workflows/**'
       - '.github/zizmor.y*ml'
 
