@@ -1308,6 +1308,10 @@ class LeaderStateImpl implements LeaderState {
     return getLogAppenders().mapToLong(s -> s.getFollower().getMatchIndex()).toArray();
   }
 
+  long[] getFollowerAppliedIndices() {
+    return getLogAppenders().mapToLong(s -> s.getFollower().getAppliedIndex()).toArray();
+  }
+
   static Map<RaftPeerId, RaftPeer> newMap(Collection<RaftPeer> peers, String str) {
     Objects.requireNonNull(peers, () -> str + " == null");
     final Map<RaftPeerId, RaftPeer> map = new HashMap<>();

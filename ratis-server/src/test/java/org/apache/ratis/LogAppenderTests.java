@@ -31,6 +31,7 @@ import org.apache.ratis.metrics.impl.RatisMetricRegistryImpl;
 import org.apache.ratis.metrics.impl.DefaultTimekeeperImpl;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto.LogEntryBodyCase;
+import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.RaftServerConfigKeys;
@@ -131,6 +132,11 @@ public abstract class LogAppenderTests<CLUSTER extends MiniRaftCluster>
   public void testUnlimitedElementBuffer() throws Exception {
     RaftServerConfigKeys.Log.Appender.setBufferElementLimit(getProperties(), 0);
     runWithNewCluster(3, this::runTest);
+  }
+
+  @Test
+  public void testFollowerAppliedIndices() throws Exception {
+    runWithNewCluster(3, this::runTestFollowerAppliedIndices);
   }
 
   @Test
@@ -384,5 +390,31 @@ public abstract class LogAppenderTests<CLUSTER extends MiniRaftCluster>
     Assertions.assertNotNull(appender.shouldInstallSnapshot(),
         "shouldInstallSnapshot should return non-null when followerNextIndex ("
             + targetNextIndex + ") and previous entry has been purged");
+  }
+
+  private void runTestFollowerAppliedIndices(CLUSTER cluster) throws Exception {
+    final RaftServer.Division leader = waitForLeader(cluster);
+    long lastIndex = -1;
+    try (RaftClient client = cluster.createClient(leader.getId())) {
+      for (int i = 0; i < 10; i++) {
+        final RaftClientReply reply = client.io().send(new SimpleMessage("m" + i));
+        RaftTestUtil.assertSuccessReply(reply);
+        lastIndex = reply.getLogIndex();
+      }
+    }
+
+    final long expected = lastIndex;
+    JavaUtils.attempt(() -> {
+      final long[] appliedIndices = leader.getInfo().getFollowerAppliedIndices();
+      assertNotNull(appliedIndices);
+      assertEquals(2, appliedIndices.length);
+      for (long appliedIndex : appliedIndices) {
+        assertTrue(appliedIndex >= expected, () -> "appliedIndex " + appliedIndex + " < " + expected);
+      }
+    }, 100, HUNDRED_MILLIS, "check follower applied indices", LOG);
+
+    for (RaftServer.Division follower : cluster.getFollowers()) {
+      Assertions.assertNull(follower.getInfo().getFollowerAppliedIndices());
+    }
   }
 }

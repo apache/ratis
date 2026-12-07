@@ -86,4 +86,10 @@ public interface DivisionInfo {
    *         otherwise, return null.
    */
   long[] getFollowerMatchIndices();
+
+  /**
+   * @return an array of applied indices of the followers if this server division is the leader;
+   *         otherwise, return null.
+   */
+  long[] getFollowerAppliedIndices();
 }

@@ -200,6 +200,14 @@ class RaftServerImpl implements RaftServer.Division,
           .map(LeaderStateImpl::getFollowerMatchIndices)
           .orElse(null);
     }
+
+    @Override
+    public long[] getFollowerAppliedIndices() {
+      return role.getLeaderState()
+          .filter(leader -> isLeader())
+          .map(LeaderStateImpl::getFollowerAppliedIndices)
+          .orElse(null);
+    }
   }
 
   private final RaftServerProxy proxy;
