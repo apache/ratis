@@ -70,6 +70,7 @@ import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.protocol.exceptions.TransferLeadershipException;
 import org.apache.ratis.server.DataStreamMap;
 import org.apache.ratis.server.DivisionInfo;
+import org.apache.ratis.server.DivisionInfo.FollowerProgress;
 import org.apache.ratis.server.DivisionProperties;
 import org.apache.ratis.server.RaftConfiguration;
 import org.apache.ratis.server.RaftServer;
@@ -202,10 +203,10 @@ class RaftServerImpl implements RaftServer.Division,
     }
 
     @Override
-    public long[] getFollowerAppliedIndices() {
+    public Map<RaftPeerId, FollowerProgress> getFollowerProgresses() {
       return role.getLeaderState()
           .filter(leader -> isLeader())
-          .map(LeaderStateImpl::getFollowerAppliedIndices)
+          .map(LeaderStateImpl::getFollowerProgresses)
           .orElse(null);
     }
   }

@@ -23,6 +23,8 @@ import org.apache.ratis.proto.RaftProtos.RoleInfoProto;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.util.LifeCycle;
 
+import java.util.Map;
+
 /**
  * Information of a raft server division.
  */
@@ -88,8 +90,20 @@ public interface DivisionInfo {
   long[] getFollowerMatchIndices();
 
   /**
-   * @return an array of applied indices of the followers if this server division is the leader;
+   * @return an unmodifiable map from follower ids to their progresses if this server division is the leader;
    *         otherwise, return null.
    */
-  long[] getFollowerAppliedIndices();
+  Map<RaftPeerId, FollowerProgress> getFollowerProgresses();
+
+  /** The replication progress of a follower, as seen by the leader. */
+  interface FollowerProgress {
+    /** @return the next index to be sent to this follower. */
+    long getNextIndex();
+
+    /** @return the match index acknowledged by this follower. */
+    long getMatchIndex();
+
+    /** @return the applied index acknowledged by this follower. */
+    long getAppliedIndex();
+  }
 }
