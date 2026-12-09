@@ -1,0 +1,85 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: robustness
+
+on:
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - '**.txt'
+      - 'LICENSE'
+      - 'NOTICE'
+  push:
+    branches:
+      - '**'
+    paths-ignore:
+      - '**.md'
+      - '**.txt'
+      - 'LICENSE'
+      - 'NOTICE'
+  schedule:
+    - cron: '37 18 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Bounded checks or longer stress campaign'
+        type: choice
+        options:
+          - bounded
+          - stress
+        default: bounded
+      ref:
+        description: 'Branch, tag or commit (empty uses the selected workflow revision)'
+        type: string
+        default: ''
+      seed:
+        description: 'Integer workload seed (empty uses the workflow run ID)'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  bounded:
+    concurrency:
+      group: robustness-bounded-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    if: github.event_name == 'pull_request'
+      || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
+      || (github.event_name == 'workflow_dispatch' && inputs.mode == 'bounded')
+    uses: $/.github/workflows/check.yaml
+    with:
+      script: robustness
+      java-version: '17'
+      ref: ${{ inputs.ref }}
+      robustness-seed: ${{ inputs.seed || github.run_id }}
+      timeout-minutes: 10
+
+  stress:
+    concurrency:
+      group: robustness-stress
+      cancel-in-progress: false
+    if: (github.event_name == 'schedule' && vars.RATIS_ROBUSTNESS_NIGHTLY_ENABLED == 'true')
+      || (github.event_name == 'workflow_dispatch' && inputs.mode == 'stress')
+    uses: $/.github/workflows/check.yaml
+    with:
+      script: robustness
+      java-version: '17'
+      ref: ${{ inputs.ref }}
+      robustness-seed: ${{ inputs.seed || github.run_id }}
+      script-args: -Dratis.robustness.stress=true
+      timeout-minutes: 30
