@@ -99,6 +99,8 @@ public class GrpcClientProtocolClient implements Closeable {
   private final AtomicReference<AsyncStreamObservers> orderedStreamObservers = new AtomicReference<>();
 
   private final AtomicReference<AsyncStreamObservers> unorderedStreamObservers = new AtomicReference<>();
+  /** For creating the stream observers above. */
+  private final Object streamObserversLock = new Object();
   private final MetricClientInterceptor metricClientInterceptor;
   private final MemoizedSupplier<EventLoopGroup> clientWorkers;
 
@@ -246,13 +248,34 @@ public class GrpcClientProtocolClient implements Closeable {
   }
 
   AsyncStreamObservers getOrderedStreamObservers() {
-    return orderedStreamObservers.updateAndGet(
-        a -> a != null? a : new AsyncStreamObservers(this::ordered));
+    return getOrCreate(orderedStreamObservers, streamObserversLock, () -> new AsyncStreamObservers(this::ordered));
   }
 
   AsyncStreamObservers getUnorderedAsyncStreamObservers() {
-    return unorderedStreamObservers.updateAndGet(
-        a -> a != null? a : new AsyncStreamObservers(asyncStub::unordered));
+    return getOrCreate(unorderedStreamObservers, streamObserversLock,
+        () -> new AsyncStreamObservers(asyncStub::unordered));
+  }
+
+  /**
+   * @return the value of the given reference, creating it under the given lock if it is null.
+   *         Creating {@link AsyncStreamObservers} opens a stream,
+   *         so it must not run in {@link AtomicReference#updateAndGet}, which may run its function more than once:
+   *         the streams of the dropped observers would stay open,
+   *         and a graceful shutdown of the channel would wait for them until it times out.
+   */
+  static <T> T getOrCreate(AtomicReference<T> ref, Object lock, Supplier<T> constructor) {
+    final T existing = ref.get();
+    if (existing != null) {
+      return existing;
+    }
+    synchronized (lock) {
+      T value = ref.get();
+      if (value == null) {
+        value = constructor.get();
+        ref.set(value);
+      }
+      return value;
+    }
   }
 
   public RaftPeer getTarget() {
