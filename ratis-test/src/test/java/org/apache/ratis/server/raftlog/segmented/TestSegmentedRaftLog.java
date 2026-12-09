@@ -28,6 +28,8 @@ import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.protocol.exceptions.TimeoutIOException;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.RaftServerConfigKeys;
+import org.apache.ratis.server.RaftServerConfigKeys.Read.Option;
+import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.impl.RetryCacheTestUtil;
 import org.apache.ratis.server.RetryCache;
 import org.apache.ratis.server.metrics.RaftLogMetricsBase;
@@ -185,6 +187,38 @@ public class TestSegmentedRaftLog extends BaseTest {
   public void tearDown() throws Exception {
     if (storageDir != null) {
       FileUtils.deleteFully(storageDir.getParentFile());
+    }
+  }
+
+  static Stream<Arguments> metadataRecovery() {
+    return Arrays.stream(Option.values()).flatMap(option -> Arrays.stream(Type.values())
+        .flatMap(type -> Stream.of(-1L, 2L).map(snapshot -> arguments(option, type, snapshot))));
+  }
+
+  @ParameterizedTest
+  @MethodSource("metadataRecovery")
+  public void testMetadataCommitIndexRecovery(Option option, Type type, long snapshotIndex) throws Exception {
+    try (SegmentedRaftLog raftLog = newSegmentedRaftLog(() -> snapshotIndex)) {
+      raftLog.open(snapshotIndex, null);
+      for (long index = snapshotIndex + 1; index <= 4; index++) {
+        raftLog.appendEntry(prepareLogEntry(1, index, null, false)).join();
+      }
+      assertEquals(5, raftLog.appendMetadata(1, 4));
+      JavaUtils.attempt(() -> assertTrue(raftLog.getFlushIndex() >= 5),
+          100, HUNDRED_MILLIS, "metadata persisted", LOG);
+    }
+
+    RaftServerConfigKeys.Read.setOption(properties, option);
+    RaftServerConfigKeys.Read.ReadIndex.setType(properties, type);
+    // Existing metadata must follow the recovery policy even when new metadata writes are disabled.
+    RaftServerConfigKeys.Log.setLogMetadataEnabled(properties, false);
+    try (SegmentedRaftLog raftLog = newSegmentedRaftLog(() -> snapshotIndex)) {
+      raftLog.open(snapshotIndex, null);
+      final boolean restoreMetadata = option != Option.LINEARIZABLE || type == Type.COMMIT_INDEX;
+      assertEquals(restoreMetadata ? 4 : snapshotIndex, raftLog.getLastCommittedIndex());
+      assertEquals(snapshotIndex, raftLog.getSnapshotIndex());
+      assertEquals(4, raftLog.get(5).getMetadataEntry().getCommitIndex());
+      assertEquals(RaftLog.INVALID_LOG_INDEX, raftLog.appendMetadata(1, 4));
     }
   }
 

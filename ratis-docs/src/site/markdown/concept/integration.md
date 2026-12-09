@@ -66,6 +66,13 @@ term-index before changing the state, and complete the application future only a
 For `APPLIED_INDEX` and `REPLIED_INDEX` reads, `getLastAppliedTermIndex()` must cover all changes a query
 observes before the query completes.
 
+With linearizable `APPLIED_INDEX` or `REPLIED_INDEX` reads, startup ignores the committed index recorded
+in log metadata. Entries after the recovered snapshot are applied once commitment is established through
+Raft. This gives up metadata-based recovery without a leader in these modes; `COMMIT_INDEX` and
+non-linearizable reads retain their existing recovery behavior. Configure the same read option and
+ReadIndex type on all peers. This only addresses metadata recovery, not `REPLIED_INDEX` reads observing
+newer state through snapshot installation.
+
 When supporting `queryStale(request, minIndex)`, a successful query must read state applied through `minIndex`.
 Updating the index first is not sufficient: a query could see the new index before the state has changed.
 Use the same lock for index updates, state changes, and queries, or equivalent synchronization.

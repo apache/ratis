@@ -24,6 +24,8 @@ import org.apache.ratis.protocol.RaftGroupMemberId;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.server.RaftConfiguration;
 import org.apache.ratis.server.RaftServerConfigKeys;
+import org.apache.ratis.server.RaftServerConfigKeys.Read.Option;
+import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
@@ -74,6 +76,7 @@ public abstract class RaftLogBase implements RaftLog {
   private final LongSupplier getSnapshotIndexFromStateMachine;
   private final TimeDuration stateMachineDataReadTimeout;
   private final long purgePreservation;
+  private final boolean useMetadataCommitIndex;
 
   private final AtomicReference<LogEntryProto> lastMetadataEntry = new AtomicReference<>();
 
@@ -93,6 +96,8 @@ public abstract class RaftLogBase implements RaftLog {
     this.getSnapshotIndexFromStateMachine = getSnapshotIndexFromStateMachine;
     this.stateMachineDataReadTimeout = RaftServerConfigKeys.Log.StateMachineData.readTimeout(properties);
     this.purgePreservation = RaftServerConfigKeys.Log.purgePreservationLogNum(properties);
+    this.useMetadataCommitIndex = RaftServerConfigKeys.Read.option(properties) != Option.LINEARIZABLE
+        || RaftServerConfigKeys.Read.ReadIndex.type(properties) == Type.COMMIT_INDEX;
   }
 
   @Override
@@ -250,8 +255,11 @@ public abstract class RaftLogBase implements RaftLog {
         consumer.accept(e);
       }
     });
-    Optional.ofNullable(lastMetadataEntry.get()).ifPresent(
-        e -> commitIndex.updateToMax(e.getMetadataEntry().getCommitIndex(), infoIndexChange));
+    // Metadata may contain a committed index beyond the read index advertised by the leader.
+    if (useMetadataCommitIndex) {
+      Optional.ofNullable(lastMetadataEntry.get()).ifPresent(
+          e -> commitIndex.updateToMax(e.getMetadataEntry().getCommitIndex(), infoIndexChange));
+    }
     state.open();
 
     final long startIndex = getStartIndex();
