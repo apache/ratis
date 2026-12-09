@@ -30,8 +30,6 @@ on:
       - '**.txt'
       - 'LICENSE'
       - 'NOTICE'
-  schedule:
-    - cron: '37 18 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -59,7 +57,7 @@ jobs:
       group: robustness-bounded-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     if: github.event_name == 'pull_request'
-      || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch)
+      || github.event_name == 'push'
       || (github.event_name == 'workflow_dispatch' && inputs.mode == 'bounded')
     uses: $/.github/workflows/check.yaml
     with:
@@ -73,8 +71,7 @@ jobs:
     concurrency:
       group: robustness-stress
       cancel-in-progress: false
-    if: (github.event_name == 'schedule' && vars.RATIS_ROBUSTNESS_NIGHTLY_ENABLED == 'true')
-      || (github.event_name == 'workflow_dispatch' && inputs.mode == 'stress')
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'stress'
     uses: $/.github/workflows/check.yaml
     with:
       script: robustness

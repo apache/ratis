@@ -55,7 +55,7 @@ go -C ratis-robustness/src/test/go build -o "$PWD/target/robustness/linearizabil
 mvn -pl ratis-robustness -am -Probustness-tests test
 ```
 
-`ratis.robustness.checker` overrides the executable, `ratis.robustness.reports` overrides the histories directory, and `ratis.robustness.checker.timeout.ms` selects a checker budget between 1 ms and 10 minutes (default 10 seconds). The Java adapter defaults the Go subprocess's `GOMEMLIMIT` to a 256 MiB garbage-collector memory target; an existing environment setting takes precedence. This is a soft target, alongside the input and time limits. The profile selects only robustness and adapter tests, also when building upstream modules with `-am`. Normal test profiles do not enable cluster robustness tests. The dedicated CI workflow runs the bounded suite on pull-request updates and default-branch pushes. Other branches can use manual dispatch. It uses the recorded GitHub run ID as the default workload seed.
+`ratis.robustness.checker` overrides the executable, `ratis.robustness.reports` overrides the histories directory, and `ratis.robustness.checker.timeout.ms` selects a checker budget between 1 ms and 10 minutes (default 10 seconds). The Java adapter defaults the Go subprocess's `GOMEMLIMIT` to a 256 MiB garbage-collector memory target; an existing environment setting takes precedence. This is a soft target, alongside the input and time limits. The profile selects only robustness and adapter tests, also when building upstream modules with `-am`. Normal test profiles do not enable cluster robustness tests. The dedicated CI workflow runs the bounded suite on pull-request updates and pushes to every branch, with documentation-only changes skipped. Manual dispatch is also available. It uses the recorded GitHub run ID as the default workload seed.
 
 ## Coverage
 
@@ -137,13 +137,13 @@ A timeout does not establish that a write failed to commit or stopped executing.
 
 ## CI and longer stress runs
 
-The [robustness workflow](../.github/workflows/robustness.yaml) uses one runner per run. Bounded checks have a 10-minute job timeout and run on PR updates and default-branch pushes; superseded PR runs are canceled. Feature-branch pushes do not duplicate the PR checker job. Normal workflow path filters still skip documentation-only changes.
+The [robustness workflow](../.github/workflows/robustness.yaml) uses one runner per run. Bounded checks have a 10-minute job timeout and run on PR updates and pushes to every branch; superseded PR runs are canceled. A push to a branch with an open PR can trigger both checks. Normal workflow path filters still skip documentation-only changes.
 
-Nightly stress is **disabled by default**. To enable it, set the repository Actions variable `RATIS_ROBUSTNESS_NIGHTLY_ENABLED` to the exact string `true`. Unset it or set it to `false` to disable it without a code change. The schedule is 18:37 UTC and becomes active only after the workflow reaches the default branch. Disabled scheduled jobs allocate no runner. Manual stress remains available regardless of this variable.
+Stress checks run only when requested manually. In GitHub Actions, select the `robustness` workflow, choose **Run workflow**, and set `mode` to `stress`. There are no scheduled stress runs.
 
 Manual dispatch accepts `mode` (`bounded` or `stress`), an optional branch/tag/commit `ref`, and an optional integer `seed` (at most 18 digits). An empty ref uses the selected workflow revision; an empty seed uses the workflow run ID. The requested revision must contain this test harness: missing, skipped, or unmatched Java suites cannot pass as a successful check.
 
-Robustness report artifacts are retained for seven days. Stress runs have a 30-minute job timeout, and manual/nightly stress runs share a concurrency group so they cannot overlap. They run a fixed bounded number of fresh histories, rather than attempting to consume the entire time allowance. The default stress selection runs three rounds across all read-index/lease combinations, with ten workers, sixty operations per worker, eight keys and six fault cycles per history. Every history must receive a valid verdict; an invalid or inconclusive result fails immediately as a test failure.
+Robustness report artifacts are retained for seven days. Stress runs have a 30-minute job timeout and share a concurrency group so they cannot overlap. They run a fixed bounded number of fresh histories, rather than attempting to consume the entire time allowance. The default stress selection runs three rounds across all read-index/lease combinations, with ten workers, sixty operations per worker, eight keys and six fault cycles per history. Every history must receive a valid verdict; an invalid or inconclusive result fails immediately as a test failure.
 
 Run that selection locally:
 
