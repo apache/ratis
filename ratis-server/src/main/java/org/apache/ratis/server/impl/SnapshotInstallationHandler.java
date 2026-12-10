@@ -131,6 +131,7 @@ class SnapshotInstallationHandler {
 
   private InstallSnapshotReplyProto installSnapshotImpl(InstallSnapshotRequestProto request) throws IOException {
     final RaftRpcRequestProto r = request.getServerRequest();
+    final long callId = r.getCallId();
     final RaftPeerId leaderId = RaftPeerId.valueOf(r.getRequestorId());
     final RaftGroupId leaderGroupId = ProtoUtils.toRaftGroupId(r.getRaftGroupId());
     CodeInjectionForTesting.execute(RaftServerImpl.INSTALL_SNAPSHOT, server.getId(), leaderId, request);
@@ -143,12 +144,12 @@ class SnapshotInstallationHandler {
     if (installSnapshotEnabled) {
       // Leader has sent InstallSnapshot request with SnapshotInfo. Install the snapshot.
       if (request.hasSnapshotChunk()) {
-        reply = checkAndInstallSnapshot(request, leaderId).join();
+        reply = checkAndInstallSnapshot(request, leaderId, callId).join();
       }
     } else {
       // Leader has only sent a notification to install snapshot. Inform State Machine to install snapshot.
       if (request.hasNotification()) {
-        reply = notifyStateMachineToInstallSnapshot(request, leaderId).join();
+        reply = notifyStateMachineToInstallSnapshot(request, leaderId, callId).join();
       }
     }
 
@@ -170,7 +171,7 @@ class SnapshotInstallationHandler {
 
     // There is a mismatch between configurations on leader and follower.
     final InstallSnapshotReplyProto failedReply = toInstallSnapshotReplyProto(
-        leaderId, getMemberId(), state.getCurrentTerm(), InstallSnapshotResult.CONF_MISMATCH);
+        leaderId, getMemberId(), callId, state.getCurrentTerm(), InstallSnapshotResult.CONF_MISMATCH);
     LOG.error("{}: Configuration Mismatch ({}): Leader {} has it set to {} but follower {} has it set to {}",
         getMemberId(), RaftServerConfigKeys.Log.Appender.INSTALL_SNAPSHOT_ENABLED_KEY,
         leaderId, request.hasSnapshotChunk(), server.getId(), installSnapshotEnabled);
@@ -178,7 +179,7 @@ class SnapshotInstallationHandler {
   }
 
   private CompletableFuture<InstallSnapshotReplyProto> checkAndInstallSnapshot(InstallSnapshotRequestProto request,
-      RaftPeerId leaderId) throws IOException {
+      RaftPeerId leaderId, long callId) throws IOException {
     final long currentTerm;
     final long leaderTerm = request.getLeaderTerm();
     final InstallSnapshotRequestProto.SnapshotChunkProto snapshotChunkRequest = request.getSnapshotChunk();
@@ -190,29 +191,25 @@ class SnapshotInstallationHandler {
       final boolean recognized = state.recognizeLeader(Op.INSTALL_SNAPSHOT, leaderId, leaderTerm);
       currentTerm = state.getCurrentTerm();
       if (!recognized) {
-        return CompletableFuture.completedFuture(toInstallSnapshotReplyProto(leaderId, getMemberId(),
+        return CompletableFuture.completedFuture(toInstallSnapshotReplyProto(leaderId, getMemberId(), callId,
             currentTerm, snapshotChunkRequest.getRequestIndex(), InstallSnapshotResult.NOT_LEADER));
       }
       future = server.changeToFollowerAndPersistMetadata(leaderTerm, true, Op.INSTALL_SNAPSHOT);
       state.setLeader(leaderId, Op.INSTALL_SNAPSHOT);
 
       server.updateLastRpcTime(UpdateType.INSTALL_SNAPSHOT_START);
-      long callId = chunk0CallId.get();
-      // 1. leaderTerm < currentTerm will never come here
-      // 2. leaderTerm == currentTerm && callId == request.getCallId()
-      //    means the snapshotRequest is staled with the same leader
-      // 3. leaderTerm > currentTerm means this is a new snapshot request from a new leader,
-      //    chunk0CallId will be reset when a snapshot request with requestIndex == 0 is received .
-      if (callId > request.getServerRequest().getCallId() && currentTerm == leaderTerm) {
-        LOG.warn("{}: Snapshot Request Staled: chunk 0 callId is {} but {}", getMemberId(), callId,
+      final long firstChunkCallId = chunk0CallId.get();
+      // Compare call IDs only within the same leader term.
+      if (firstChunkCallId > callId && currentTerm == leaderTerm) {
+        LOG.warn("{}: Snapshot Request Staled: chunk 0 callId is {} but {}", getMemberId(), firstChunkCallId,
             ServerStringUtils.toInstallSnapshotRequestString(request));
-        InstallSnapshotReplyProto reply =  toInstallSnapshotReplyProto(leaderId, getMemberId(),
+        final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(), callId,
             currentTerm, snapshotChunkRequest.getRequestIndex(), InstallSnapshotResult.SNAPSHOT_EXPIRED);
         return future.thenApply(dummy -> reply);
       }
       if (snapshotChunkRequest.getRequestIndex() == 0) {
         nextChunkIndex.set(0);
-        chunk0CallId.set(request.getServerRequest().getCallId());
+        chunk0CallId.set(callId);
       } else if (nextChunkIndex.get() != snapshotChunkRequest.getRequestIndex()) {
         throw new IOException("Snapshot request already failed at chunk index " + nextChunkIndex.get()
                 + "; ignoring request with chunk index " + snapshotChunkRequest.getRequestIndex());
@@ -223,7 +220,7 @@ class SnapshotInstallationHandler {
         // have a lot of requests
         if (state.getLog().getLastCommittedIndex() >= lastIncludedIndex) {
           nextChunkIndex.set(snapshotChunkRequest.getRequestIndex() + 1);
-          final InstallSnapshotReplyProto reply =  toInstallSnapshotReplyProto(leaderId, getMemberId(),
+          final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(), callId,
               currentTerm, snapshotChunkRequest.getRequestIndex(), InstallSnapshotResult.ALREADY_INSTALLED);
           return future.thenApply(dummy -> reply);
         }
@@ -261,13 +258,13 @@ class SnapshotInstallationHandler {
     if (snapshotChunkRequest.getDone()) {
       LOG.info("{}: successfully install the entire snapshot-{}", getMemberId(), lastIncludedIndex);
     }
-    final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(),
+    final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(), callId,
         currentTerm, snapshotChunkRequest.getRequestIndex(), InstallSnapshotResult.SUCCESS);
     return future.thenApply(dummy -> reply);
   }
 
   private CompletableFuture<InstallSnapshotReplyProto> notifyStateMachineToInstallSnapshot(
-      InstallSnapshotRequestProto request, RaftPeerId leaderId) throws IOException {
+      InstallSnapshotRequestProto request, RaftPeerId leaderId, long callId) throws IOException {
     final long currentTerm;
     final long leaderTerm = request.getLeaderTerm();
     final TermIndex firstAvailableLogTermIndex = TermIndex.valueOf(
@@ -279,7 +276,7 @@ class SnapshotInstallationHandler {
       final boolean recognized = state.recognizeLeader(UpdateType.INSTALL_SNAPSHOT_NOTIFICATION, leaderId, leaderTerm);
       currentTerm = state.getCurrentTerm();
       if (!recognized) {
-        return CompletableFuture.completedFuture(toInstallSnapshotReplyProto(leaderId, getMemberId(),
+        return CompletableFuture.completedFuture(toInstallSnapshotReplyProto(leaderId, getMemberId(), callId,
             currentTerm, InstallSnapshotResult.NOT_LEADER));
       }
       future = server.changeToFollowerAndPersistMetadata(leaderTerm, true, UpdateType.INSTALL_SNAPSHOT_NOTIFICATION);
@@ -299,8 +296,8 @@ class SnapshotInstallationHandler {
           inProgressInstallSnapshotIndex.compareAndSet(firstAvailableLogIndex, INVALID_LOG_INDEX);
           LOG.info("{}: InstallSnapshot notification result: {}, current snapshot index: {}", getMemberId(),
               InstallSnapshotResult.ALREADY_INSTALLED, snapshotIndex);
-          final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(), currentTerm,
-              InstallSnapshotResult.ALREADY_INSTALLED, snapshotIndex);
+          final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(), callId,
+              currentTerm, InstallSnapshotResult.ALREADY_INSTALLED, snapshotIndex);
           return future.thenApply(dummy -> reply);
         }
         server.getState().getReadRequests().fail(
@@ -380,7 +377,7 @@ class SnapshotInstallationHandler {
         inProgressInstallSnapshotIndex.set(INVALID_LOG_INDEX);
         server.getStateMachine().event().notifySnapshotInstalled(
             InstallSnapshotResult.SNAPSHOT_UNAVAILABLE, INVALID_LOG_INDEX, server.getPeer());
-        final InstallSnapshotReplyProto reply =  toInstallSnapshotReplyProto(leaderId, getMemberId(),
+        final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(), callId,
             currentTerm, InstallSnapshotResult.SNAPSHOT_UNAVAILABLE);
         return future.thenApply(dummy -> reply);
       }
@@ -399,7 +396,7 @@ class SnapshotInstallationHandler {
         server.getStateMachine().event().notifySnapshotInstalled(
             InstallSnapshotResult.SNAPSHOT_INSTALLED, latestInstalledIndex, server.getPeer());
         installedIndex.set(latestInstalledIndex);
-        final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(),
+        final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(), callId,
             currentTerm, InstallSnapshotResult.SNAPSHOT_INSTALLED, latestInstalledSnapshotTermIndex.getIndex());
         return future.thenApply(dummy -> reply);
       }
@@ -409,7 +406,7 @@ class SnapshotInstallationHandler {
         LOG.debug("{}: InstallSnapshot notification result: {}", getMemberId(),
             InstallSnapshotResult.IN_PROGRESS);
       }
-      final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(),
+      final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(), callId,
           currentTerm, InstallSnapshotResult.IN_PROGRESS);
       return future.thenApply(dummy -> reply);
     }
