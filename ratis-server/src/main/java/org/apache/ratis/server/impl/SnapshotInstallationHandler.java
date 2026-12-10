@@ -199,7 +199,9 @@ class SnapshotInstallationHandler {
 
       server.updateLastRpcTime(UpdateType.INSTALL_SNAPSHOT_START);
       final long firstChunkCallId = chunk0CallId.get();
-      // Compare call IDs only within the same leader term.
+      // 1. Requests from older terms are rejected by recognizeLeader above.
+      // 2. In the current term, a request with a call ID smaller than chunk 0's is stale.
+      // 3. In a newer term, skip the comparison. Chunk 0 of the new transfer replaces the recorded call ID below.
       if (firstChunkCallId > callId && currentTerm == leaderTerm) {
         LOG.warn("{}: Snapshot Request Staled: chunk 0 callId is {} but {}", getMemberId(), firstChunkCallId,
             ServerStringUtils.toInstallSnapshotRequestString(request));
