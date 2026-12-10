@@ -543,6 +543,8 @@ public interface StateMachine extends Closeable {
 
   /**
    * Query the state machine. The request must be read-only.
+   * For {@code APPLIED_INDEX} and {@code REPLIED_INDEX} reads, {@link #getLastAppliedTermIndex()} must cover
+   * all state changes observed by the query before its returned future completes successfully.
    */
   CompletableFuture<Message> query(Message request);
 
@@ -556,6 +558,8 @@ public interface StateMachine extends Closeable {
    * the state machine may choose to either
    * (1) return exceptionally, or
    * (2) wait until minIndex &lt;= {@link #getLastAppliedTermIndex()} before running the query.
+   * A successful query must read state that includes application through minIndex. Updating the applied term-index
+   * before changing the state is not sufficient; coordinate the query with the corresponding state changes.
    */
   CompletableFuture<Message> queryStale(Message request, long minIndex);
 
@@ -626,6 +630,11 @@ public interface StateMachine extends Closeable {
    * choose to apply the log entries in parallel. In that case, the order of applying entries to
    * state machine could possibly be different from the log commit order.
    *
+   * Update the applied term-index before making the corresponding state changes visible to queries.
+   * When supporting {@link #queryStale(Message, long)}, coordinate the index update and state changes with queries,
+   * for example by using the same lock. For asynchronous application, this must cover the actual state changes,
+   * not just scheduling the work.
+   *
    * The implementation must be deterministic so that the raft log can be replayed in any raft peers.
    * Note that, if there are three or more servers,
    * the Raft algorithm makes sure the that log remains consistent
@@ -639,6 +648,7 @@ public interface StateMachine extends Closeable {
    *
    * @return a future containing the result message of the transaction,
    *         where the result message will be replied to the client.
+   *         The future must not complete successfully before the entry's state changes have been applied.
    *         When there is an application level exception (e.g. access denied),
    *         the state machine may complete the returned future exceptionally.
    *         The exception will be wrapped in an {@link org.apache.ratis.protocol.exceptions.StateMachineException}
@@ -646,7 +656,11 @@ public interface StateMachine extends Closeable {
    */
   CompletableFuture<Message> applyTransaction(TransactionContext trx);
 
-  /** @return the last term-index applied by this {@link StateMachine}. */
+  /**
+   * @return the last term-index applied by this {@link StateMachine}.
+   *         The index must not decrease during normal application. It may be updated before the
+   *         {@link #applyTransaction(TransactionContext)} future completes; see that method for update ordering.
+   */
   TermIndex getLastAppliedTermIndex();
 
   /**
