@@ -24,6 +24,7 @@ import org.apache.ratis.proto.RaftProtos.InstallSnapshotRequestProto.Notificatio
 import org.apache.ratis.proto.RaftProtos.InstallSnapshotRequestProto.SnapshotChunkProto;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
 import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.rpc.CallId;
 import org.apache.ratis.server.RaftConfiguration;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.protocol.TermIndex;
@@ -66,7 +67,8 @@ final class LeaderProtoUtils {
     final RaftConfiguration conf = server.getRaftConf();
     final LogEntryProto confLogEntryProto = LogProtoUtils.toLogEntryProto(conf, null, conf.getLogEntryIndex());
     return InstallSnapshotRequestProto.newBuilder()
-        .setServerRequest(ClientProtoUtils.toRaftRpcRequestProtoBuilder(server.getMemberId(), replyId))
+        .setServerRequest(ClientProtoUtils.toRaftRpcRequestProtoBuilder(server.getMemberId(), replyId)
+            .setCallId(CallId.getAndIncrement()))
         .setLeaderTerm(server.getInfo().getCurrentTerm())
         .setLastRaftConfigurationLogEntryProto(confLogEntryProto);
   }
