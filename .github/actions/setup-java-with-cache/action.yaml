@@ -1,0 +1,135 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Setup Java with Maven Cache
+description: Setup Java and restore Maven cache of dependencies
+
+inputs:
+  java-version:
+    description: >
+      Java version to set up.  Defaults to $JAVA_VERSION, which is required for the cache key.
+    default: ''
+
+  only-exact-hit:
+    description: >
+      Restore cache only with exact key (if true), or allow fallback to any cache.
+    default: 'false'
+
+outputs:
+  cache-hit:
+    description: >
+      Whether cache with exact key was restored (true) or not (false).
+    value: ${{ steps.exact-cache.outputs.stash-hit == 'true' }}
+
+  cache-key:
+    description: >
+      The cache key calculated from POM and other files.  This may not be the key
+      of the cache that was restored if fallback is allowed.
+    value: ${{ steps.cache-key.outputs.value }}
+
+  restored:
+    description: >
+      Whether any cache was restored (true) or not (false).
+    value: ${{ steps.exact-cache.outputs.stash-hit == 'true' || steps.generic-cache.outputs.stash-hit == 'true' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Verify JAVA_VERSION
+      shell: bash
+      run: |
+        : "${JAVA_VERSION:?Please set JAVA_VERSION}"
+
+    - name: Setup Java ${{ env.java_version }}
+      id: setup-java
+      uses: actions/setup-java@v6
+      with:
+        distribution: 'temurin'
+        java-version: ${{ env.java_version }}
+        show-download-progress: true
+      env:
+        java_version: ${{ inputs.java-version || env.JAVA_VERSION }}
+
+    - name: Remove any leftover Maven repo
+      id: cleanup
+      shell: bash
+      run: |
+        rm -frv ~/.m2/repository ~/.m2/wrapper
+
+    # Cache key always uses JAVA_VERSION, because only one cache is built in populate-cache
+    - name: Calculate cache key
+      id: cache-key
+      shell: bash
+      run: >
+        echo "value=maven-repo-${{ hashFiles(
+            '**/pom.xml',
+            '!ratis-experiments/pom.xml',
+            '.mvn/extensions.xml',
+            'dev-support/ci/populate-cache.sh'
+        ) }}-$JAVA_VERSION" >> "$GITHUB_OUTPUT"
+
+    - name: Calculate Maven Wrapper key
+      id: wrapper-key
+      shell: bash
+      run: >
+        echo "value=maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Maven Wrapper
+      id: restore-wrapper
+      uses: apache/infrastructure-actions/stash/restore@restore/v1
+      with:
+        path: ~/.m2/wrapper
+        key: ${{ steps.wrapper-key.outputs.value }}
+
+    # Maven Wrapper is required, small, simple to get,
+    # so download and store it instead of relying on populate-cache.
+    # It also simplifies the action's outputs
+    - name: Get Maven Wrapper
+      if: steps.restore-wrapper.outputs.stash-hit != 'true'
+      shell: bash
+      run: |
+        export MVNW_VERBOSE=true
+        for i in 1 2 3; do
+          ./mvnw --version && exit 0
+          sleep $(( 20 * i ))
+        done
+        # one more try
+        ./mvnw --version
+
+    - name: Save Maven Wrapper
+      if: steps.restore-wrapper.outputs.stash-hit != 'true' && inputs.only-exact-hit == 'true'
+      uses: apache/infrastructure-actions/stash/save@save/v1
+      with:
+        path: ~/.m2/wrapper
+        key: ${{ steps.wrapper-key.outputs.value }}
+        retention-days: 90
+
+    - name: Restore cache with exact key
+      id: exact-cache
+      uses: apache/infrastructure-actions/stash/restore@restore/v1
+      with:
+        path: ~/.m2/repository
+        key: ${{ steps.cache-key.outputs.value }}
+        lookup-only: ${{ inputs.only-exact-hit }}
+
+    - name: Fallback to generic cache
+      id: generic-cache
+      if: >
+        steps.exact-cache.outputs.stash-hit != 'true'
+        && inputs.only-exact-hit != 'true'
+      uses: apache/infrastructure-actions/stash/restore@restore/v1
+      with:
+        path: ~/.m2/repository
+        key: maven-repo

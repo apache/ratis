@@ -98,6 +98,7 @@
       <outputDirectory>.</outputDirectory>
       <includes>
         <include>.mvn/wrapper/maven-wrapper.properties</include>
+        <include>.mvn/extensions.xml</include>
         <include>BUILDING.md</include>
         <include>LICENSE</include>
         <include>NOTICE</include>
