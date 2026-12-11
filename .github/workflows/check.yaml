@@ -160,6 +160,10 @@ jobs:
           distribution: 'temurin'
           java-version: ${{ inputs.java-version }}
 
+      - name: Cache Maven Wrapper
+        if: ${{ inputs.java-version }}
+        uses: $/.github/actions/cache-maven-wrapper
+
       - name: Execute tests
         run: |
           $COMMAND

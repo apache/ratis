@@ -102,6 +102,8 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.prepare.outputs.ref }}
+      - name: Cache Maven Wrapper
+        uses: $/.github/actions/cache-maven-wrapper
       - name: Cache for maven dependencies
         uses: actions/cache@v6
         with:
