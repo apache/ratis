@@ -70,6 +70,24 @@ class SnapshotInstallationHandler {
     INSTALL_SNAPSHOT_REPLY
   }
 
+  private static final class FirstSnapshotChunk {
+    private final RaftPeerId leaderId;
+    private final long leaderTerm;
+    private final long callId;
+
+    private FirstSnapshotChunk(RaftPeerId leaderId, long leaderTerm, long callId) {
+      this.leaderId = leaderId;
+      this.leaderTerm = leaderTerm;
+      this.callId = callId;
+    }
+
+    private boolean isStaleRequest(RaftPeerId requestLeaderId, long requestLeaderTerm, long requestCallId) {
+      // Call IDs wrap from Long.MAX_VALUE to 0. An older ID is in the upper half of the 63-bit distance range.
+      final long distance = (requestCallId - callId) & Long.MAX_VALUE;
+      return leaderTerm == requestLeaderTerm && leaderId.equals(requestLeaderId) && distance > Long.MAX_VALUE / 2;
+    }
+  }
+
   static final TermIndex INVALID_TERM_INDEX = TermIndex.valueOf(0, INVALID_LOG_INDEX);
 
   private final RaftServerImpl server;
@@ -83,8 +101,8 @@ class SnapshotInstallationHandler {
   private final AtomicBoolean isSnapshotNull = new AtomicBoolean();
   private final AtomicLong installedIndex = new AtomicLong(INVALID_LOG_INDEX);
   private final AtomicInteger nextChunkIndex = new AtomicInteger(-1);
-  /** The callId of the chunk with index 0. */
-  private final AtomicLong chunk0CallId = new AtomicLong(-1);
+  /** The first chunk's leader, term, and call ID. Guarded by the server lock. */
+  private FirstSnapshotChunk firstSnapshotChunk;
 
   SnapshotInstallationHandler(RaftServerImpl server, RaftProperties properties) {
     this.server = server;
@@ -198,12 +216,10 @@ class SnapshotInstallationHandler {
       state.setLeader(leaderId, Op.INSTALL_SNAPSHOT);
 
       server.updateLastRpcTime(UpdateType.INSTALL_SNAPSHOT_START);
-      final long firstChunkCallId = chunk0CallId.get();
-      // 1. Requests from older terms are rejected by recognizeLeader above.
-      // 2. In the current term, a request with a call ID smaller than chunk 0's is stale.
-      // 3. In a newer term, skip the comparison. Chunk 0 of the new transfer replaces the recorded call ID below.
-      if (firstChunkCallId > callId && currentTerm == leaderTerm) {
-        LOG.warn("{}: Snapshot Request Staled: chunk 0 callId is {} but {}", getMemberId(), firstChunkCallId,
+      // recognizeLeader rejects older terms. The follower may already have advanced via another RPC,
+      // so compare call IDs using the leader and term that supplied chunk 0.
+      if (firstSnapshotChunk != null && firstSnapshotChunk.isStaleRequest(leaderId, leaderTerm, callId)) {
+        LOG.warn("{}: Snapshot Request Staled: chunk 0 callId is {} but {}", getMemberId(), firstSnapshotChunk.callId,
             ServerStringUtils.toInstallSnapshotRequestString(request));
         final InstallSnapshotReplyProto reply = toInstallSnapshotReplyProto(leaderId, getMemberId(), callId,
             currentTerm, snapshotChunkRequest.getRequestIndex(), InstallSnapshotResult.SNAPSHOT_EXPIRED);
@@ -211,7 +227,7 @@ class SnapshotInstallationHandler {
       }
       if (snapshotChunkRequest.getRequestIndex() == 0) {
         nextChunkIndex.set(0);
-        chunk0CallId.set(callId);
+        firstSnapshotChunk = new FirstSnapshotChunk(leaderId, leaderTerm, callId);
       } else if (nextChunkIndex.get() != snapshotChunkRequest.getRequestIndex()) {
         throw new IOException("Snapshot request already failed at chunk index " + nextChunkIndex.get()
                 + "; ignoring request with chunk index " + snapshotChunkRequest.getRequestIndex());
@@ -248,7 +264,7 @@ class SnapshotInstallationHandler {
             stateMachine.pause(); // pause the SM right before publishing the snapshot atomically
             snapshotManager.finalizeSnapshot(request);
             state.reloadStateMachine(lastIncluded);
-            chunk0CallId.set(-1);
+            firstSnapshotChunk = null;
           } finally {
             inProgressInstallSnapshotIndex.set(INVALID_LOG_INDEX);
           }
