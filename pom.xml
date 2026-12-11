@@ -1051,11 +1051,11 @@
           org.apache.ratis.robustness.TestLinearizabilityTestRun,
           org.apache.ratis.examples.register.TestRegisterStateMachine,
           org.apache.ratis.examples.register.TestRegisterSnapshots,
-          org.apache.ratis.robustness.register.TestRegisterWithGrpc#testRegisters+testCampaign,
+          org.apache.ratis.robustness.register.TestRegisterWithGrpcSingleJvm#testRegisters+testCampaign,
           org.apache.ratis.robustness.TestGrpcFaultInjection,
           org.apache.ratis.robustness.TestLinearizabilityChecker,
-          org.apache.ratis.robustness.counter.TestCounterWithGrpc,
-          org.apache.ratis.robustness.counter.TestCounterWithProcesses
+          org.apache.ratis.robustness.counter.TestCounterWithGrpcSingleJvm,
+          org.apache.ratis.robustness.counter.TestCounterWithGrpcMultiJvm
         </test>
       </properties>
       <build>
@@ -1083,7 +1083,7 @@
         </property>
       </activation>
       <properties>
-        <test>org.apache.ratis.robustness.register.TestRegisterWithGrpc#testCampaign</test>
+        <test>org.apache.ratis.robustness.register.TestRegisterWithGrpcSingleJvm#testCampaign</test>
       </properties>
     </profile>
     <profile>

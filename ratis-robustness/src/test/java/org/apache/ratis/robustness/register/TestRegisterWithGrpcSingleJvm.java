@@ -71,9 +71,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Complete versioned-register histories across contention and repeated, overlapping faults. */
+/** Register histories with gRPC servers in the test JVM, across contention and repeated, overlapping faults. */
 @EnabledIfSystemProperty(named = "ratis.robustness.enabled", matches = "true")
-public class TestRegisterWithGrpc extends BaseTest {
+public class TestRegisterWithGrpcSingleJvm extends BaseTest {
   private enum FaultScenario {
     /** Concurrent traffic without fault injection. */
     NONE,

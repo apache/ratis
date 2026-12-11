@@ -67,9 +67,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Whole-history validation under concurrent traffic and controlled cluster disruptions. */
+/** Counter histories with gRPC servers in the test JVM, under concurrent traffic and controlled disruptions. */
 @EnabledIfSystemProperty(named = "ratis.robustness.enabled", matches = "true")
-public class TestCounterWithGrpc extends BaseTest {
+public class TestCounterWithGrpcSingleJvm extends BaseTest {
   private static final int WORKER_COUNT = 3;
 
   /** The disruption to exercise */
