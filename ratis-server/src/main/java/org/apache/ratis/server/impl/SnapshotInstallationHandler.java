@@ -30,6 +30,7 @@ import org.apache.ratis.proto.RaftProtos.ServerRpcProto;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftGroupMemberId;
 import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.rpc.CallId;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.impl.FollowerState.UpdateType;
 import org.apache.ratis.server.protocol.RaftServerProtocol.Op;
@@ -82,9 +83,8 @@ class SnapshotInstallationHandler {
     }
 
     private boolean isStaleRequest(RaftPeerId requestLeaderId, long requestLeaderTerm, long requestCallId) {
-      // Call IDs wrap from Long.MAX_VALUE to 0. An older ID is in the upper half of the 63-bit distance range.
-      final long distance = (requestCallId - callId) & Long.MAX_VALUE;
-      return leaderTerm == requestLeaderTerm && leaderId.equals(requestLeaderId) && distance > Long.MAX_VALUE / 2;
+      return leaderTerm == requestLeaderTerm && leaderId.equals(requestLeaderId)
+          && CallId.getComparator().compare(requestCallId, callId) < 0;
     }
   }
 

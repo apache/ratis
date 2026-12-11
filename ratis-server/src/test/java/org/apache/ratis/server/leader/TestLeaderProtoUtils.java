@@ -22,11 +22,14 @@ import org.apache.ratis.proto.RaftProtos.InstallSnapshotRequestProto.SnapshotChu
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftGroupMemberId;
 import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.rpc.CallId;
 import org.apache.ratis.server.DivisionInfo;
 import org.apache.ratis.server.RaftConfiguration;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.junit.jupiter.api.Test;
+
+import java.util.Comparator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -52,8 +55,9 @@ class TestLeaderProtoUtils {
     final InstallSnapshotRequestProto notification = LeaderProtoUtils.toInstallSnapshotRequestProto(leader, followerId,
         TermIndex.valueOf(1, 11));
 
+    final Comparator<Long> comparator = CallId.getComparator();
     assertEquals(first.getSnapshotChunk().getRequestId(), second.getSnapshotChunk().getRequestId());
-    assertTrue(first.getServerRequest().getCallId() < second.getServerRequest().getCallId());
-    assertTrue(second.getServerRequest().getCallId() < notification.getServerRequest().getCallId());
+    assertTrue(comparator.compare(first.getServerRequest().getCallId(), second.getServerRequest().getCallId()) < 0);
+    assertTrue(comparator.compare(second.getServerRequest().getCallId(), notification.getServerRequest().getCallId()) < 0);
   }
 }

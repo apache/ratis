@@ -27,14 +27,21 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class CallId {
   private static final AtomicLong CALL_ID_COUNTER = new AtomicLong(1);
+  private static final long HALF_RANGE = 1L << 62;
 
   private static final Comparator<Long> COMPARATOR = (left, right) -> {
-    final long diff = left - right;
-    // check diff < Long.MAX_VALUE/2 for the possibility of numerical overflow
-    return diff == 0? 0: diff > 0 && diff < Long.MAX_VALUE/2? 1: -1;
+    final long distance = (left - right) & Long.MAX_VALUE;
+    if (distance == 0 || distance == HALF_RANGE) {
+      return Long.compare(left, right);
+    }
+    return distance < HALF_RANGE ? 1 : -1;
   };
 
-  /** @return a long comparator, which takes care the possibility of numerical overflow, for comparing call ids. */
+  /**
+   * Call IDs wrap from {@link Long#MAX_VALUE} to zero. Compare IDs within a window shorter than half the sequence.
+   * At exactly half a cycle apart, use numeric order to break the tie.
+   * @return a comparator for call IDs from the same sequence.
+   */
   public static Comparator<Long> getComparator() {
     return COMPARATOR;
   }
