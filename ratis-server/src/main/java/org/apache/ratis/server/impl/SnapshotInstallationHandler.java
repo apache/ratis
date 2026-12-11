@@ -216,8 +216,10 @@ class SnapshotInstallationHandler {
       state.setLeader(leaderId, Op.INSTALL_SNAPSHOT);
 
       server.updateLastRpcTime(UpdateType.INSTALL_SNAPSHOT_START);
-      // recognizeLeader rejects older terms. The follower may already have advanced via another RPC,
-      // so compare call IDs using the leader and term that supplied chunk 0.
+      // 1. If leaderTerm < currentTerm, recognizeLeader rejects the request above.
+      // 2. For the same leader and term as chunk 0, a request is stale if its call ID predates chunk 0's.
+      // 3. For a different leader or term than chunk 0's, skip the comparison even if leaderTerm == currentTerm.
+      //    An accepted request with requestIndex == 0 replaces the saved leader, term, and call ID below.
       if (firstSnapshotChunk != null && firstSnapshotChunk.isStaleRequest(leaderId, leaderTerm, callId)) {
         LOG.warn("{}: Snapshot Request Staled: chunk 0 callId is {} but {}", getMemberId(), firstSnapshotChunk.callId,
             ServerStringUtils.toInstallSnapshotRequestString(request));
