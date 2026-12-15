@@ -39,6 +39,7 @@ import org.apache.ratis.protocol.exceptions.NotLeaderException;
 import org.apache.ratis.protocol.exceptions.NotReplicatedException;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.ReconfigurationTimeoutException;
+import org.apache.ratis.server.DivisionInfo.FollowerProgress;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.impl.ReadIndexHeartbeats.AppendEntriesListener;
@@ -350,6 +351,9 @@ class LeaderStateImpl implements LeaderState {
    * The list is protected by the RaftServer's lock.
    */
   private final SenderList senders;
+  private final Map<RaftPeerId, FollowerProgress> followerProgresses = new ConcurrentHashMap<>();
+  private final Map<RaftPeerId, FollowerProgress> unmodifiableFollowerProgresses
+      = Collections.unmodifiableMap(followerProgresses);
   private final EventQueue eventQueue;
   private final EventProcessor processor;
   private final PendingRequests pendingRequests;
@@ -704,6 +708,7 @@ class LeaderStateImpl implements LeaderState {
     final List<LogAppender> newAppenders = newPeers.stream().map(peer -> {
       final FollowerInfo f = new FollowerInfoImpl(server.getMemberId(), peer, this::getPeer, t, nextIndex, caughtUp);
       followerInfoMap.put(peer.getId(), f);
+      followerProgresses.put(peer.getId(), newFollowerProgress(f));
       synchronized (followerMetricsLock) {
         if (!isStopped.get()) {
           raftServerMetrics.addFollower(peer.getId());
@@ -723,6 +728,7 @@ class LeaderStateImpl implements LeaderState {
   private void stopAndRemoveSenders(Collection<LogAppender> toStop) {
     toStop.forEach(LogAppender::stopAsync);
     senders.removeAll(toStop);
+    toStop.forEach(s -> followerProgresses.remove(s.getFollowerId()));
   }
 
   boolean isRunning() {
@@ -1306,6 +1312,35 @@ class LeaderStateImpl implements LeaderState {
 
   long[] getFollowerMatchIndices() {
     return getLogAppenders().mapToLong(s -> s.getFollower().getMatchIndex()).toArray();
+  }
+
+  Map<RaftPeerId, FollowerProgress> getFollowerProgresses() {
+    return unmodifiableFollowerProgresses;
+  }
+
+  static FollowerProgress newFollowerProgress(FollowerInfo follower) {
+    return new FollowerProgress() {
+      @Override
+      public long getNextIndex() {
+        return follower.getNextIndex();
+      }
+
+      @Override
+      public long getMatchIndex() {
+        return follower.getMatchIndex();
+      }
+
+      @Override
+      public long getAppliedIndex() {
+        return follower.getAppliedIndex();
+      }
+
+      @Override
+      public String toString() {
+        return follower.getId() + ":next=" + getNextIndex() + ",match=" + getMatchIndex()
+            + ",applied=" + getAppliedIndex();
+      }
+    };
   }
 
   static Map<RaftPeerId, RaftPeer> newMap(Collection<RaftPeer> peers, String str) {
