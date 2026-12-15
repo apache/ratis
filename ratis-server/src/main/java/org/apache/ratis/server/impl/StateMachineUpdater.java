@@ -131,8 +131,8 @@ class StateMachineUpdater implements Runnable {
   void start() {
     //wait for RaftServerImpl and ServerState constructors to complete
     stateMachineMetrics.get();
-    updater.start();
     notifyAppliedIndex(appliedIndex.get());
+    updater.start();
   }
 
   private void stop() {
@@ -282,10 +282,13 @@ class StateMachineUpdater implements Runnable {
             return null;
           });
           applyLogFutures = applyLogFutures.thenCombine(exceptionHandledFuture, (v, message) -> null);
-          f.thenAccept(m -> notifyAppliedIndex(incremented));
-        } else {
-          notifyAppliedIndex(incremented);
         }
+        // A later entry (including metadata or configuration) must not release reads ahead of pending writes.
+        applyLogFutures.thenRun(() -> {
+          if (f == null || !f.isCompletedExceptionally()) {
+            notifyAppliedIndex(incremented);
+          }
+        });
       } else {
         LOG.debug("{}: logEntry {} is null. There may be snapshot to load. state:{}",
             this, nextIndex, state);

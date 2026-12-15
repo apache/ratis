@@ -134,8 +134,8 @@ public class ArithmeticStateMachine extends BaseStateMachine {
         InputStream fileIn = FileUtils.newInputStream(snapshotFile);
         ObjectInputStream in = IOUtils.newObjectInputStream(new BufferedInputStream(fileIn))) {
       reset();
-      setLastAppliedTermIndex(last);
       variables.putAll(JavaUtils.cast(in.readObject()));
+      setLastAppliedTermIndex(last);
     } catch (ClassNotFoundException e) {
       throw new IllegalStateException("Failed to load " + snapshot, e);
     }

@@ -106,8 +106,8 @@ public class CounterStateMachine extends BaseStateMachine {
   }
 
   synchronized void updateState(TermIndex applied, int counterValue) {
-    updateLastAppliedTermIndex(applied);
     counter.set(counterValue);
+    setLastAppliedTermIndex(applied);
   }
 
   private synchronized int incrementCounter(TermIndex termIndex) {
@@ -119,8 +119,9 @@ public class CounterStateMachine extends BaseStateMachine {
         Thread.currentThread().interrupt();
       }
     }
+    final int result = counter.incrementAndGet();
     updateLastAppliedTermIndex(termIndex);
-    return counter.incrementAndGet();
+    return result;
   }
 
   /**

@@ -58,12 +58,57 @@ public class BaseStateMachine implements StateMachine, StateMachine.DataApi,
   private volatile RaftGroupId groupId;
   private final LifeCycle lifeCycle = new LifeCycle(JavaUtils.getClassSimpleName(getClass()));
 
-  private final AtomicReference<TermIndex> lastAppliedTermIndex = new AtomicReference<>();
-
+  private final LastAppliedTermIndex lastAppliedTermIndex = new LastAppliedTermIndex();
   private final SortedMap<Long, CompletableFuture<Void>> transactionFutures = new TreeMap<>();
 
-  public BaseStateMachine() {
-    setLastAppliedTermIndex(TermIndex.INITIAL_VALUE);
+  /** Transactions report an applied prefix. Metadata and configuration entries only cover their own index. */
+  private static final class LastAppliedTermIndex {
+    private final AtomicReference<TermIndex> current = new AtomicReference<>(TermIndex.INITIAL_VALUE);
+    private final SortedMap<Long, TermIndex> pending = new TreeMap<>();
+
+    TermIndex get() {
+      return current.get();
+    }
+
+    synchronized void set(TermIndex value) {
+      pending.clear();
+      current.set(value);
+    }
+
+    synchronized TermIndex completeEntry(TermIndex entry) {
+      final TermIndex applied = get();
+      if (applied != null && entry.getIndex() <= applied.getIndex()) {
+        return null;
+      }
+      if (applied != null && entry.getIndex() > applied.getIndex() + 1) {
+        pending.put(entry.getIndex(), entry);
+        return null;
+      }
+      return advanceTo(entry);
+    }
+
+    /** @return the new applied prefix, or null if unchanged. */
+    synchronized TermIndex advanceTo(TermIndex applied) {
+      final TermIndex previous = get();
+      if (Objects.requireNonNull(applied, "applied == null").equals(previous)) {
+        return null;
+      }
+      if (previous != null) {
+        Preconditions.assertTrue(applied.compareTo(previous) >= 0,
+            () -> "Failed updateLastAppliedTermIndex: newTI = " + applied + " < oldTI = " + previous);
+      }
+
+      // A batch may cover pending entries. Only consume further notifications up to the next gap.
+      TermIndex last = applied;
+      while (!pending.isEmpty() && pending.firstKey() <= last.getIndex() + 1) {
+        final TermIndex entry = pending.remove(pending.firstKey());
+        if (entry.getIndex() > last.getIndex()) {
+          last = entry;
+        }
+      }
+      current.set(last);
+      return last;
+    }
   }
 
   public RaftPeerId getId() {
@@ -132,11 +177,12 @@ public class BaseStateMachine implements StateMachine, StateMachine.DataApi,
 
   protected void setLastAppliedTermIndex(TermIndex newTI) {
     lastAppliedTermIndex.set(newTI);
+    completeTransactionFutures(newTI);
   }
 
   @Override
   public void notifyTermIndexUpdated(long term, long index) {
-    updateLastAppliedTermIndex(term, index);
+    completeTransactionFutures(lastAppliedTermIndex.completeEntry(TermIndex.valueOf(term, index)));
   }
 
   protected boolean updateLastAppliedTermIndex(long term, long index) {
@@ -144,24 +190,28 @@ public class BaseStateMachine implements StateMachine, StateMachine.DataApi,
   }
 
   protected boolean updateLastAppliedTermIndex(TermIndex newTI) {
-    Objects.requireNonNull(newTI, "newTI == null");
-    final TermIndex oldTI = lastAppliedTermIndex.getAndSet(newTI);
-    if (!newTI.equals(oldTI)) {
-      LOG.trace("{}: update lastAppliedTermIndex from {} to {}", getId(), oldTI, newTI);
-      if (oldTI != null) {
-        Preconditions.assertTrue(newTI.compareTo(oldTI) >= 0,
-            () -> getId() + ": Failed updateLastAppliedTermIndex: newTI = "
-                + newTI + " < oldTI = " + oldTI);
-      }
-      return true;
-    }
+    final TermIndex applied = lastAppliedTermIndex.advanceTo(newTI);
+    completeTransactionFutures(applied);
+    return applied != null;
+  }
 
-    synchronized (transactionFutures) {
-      for(long i; !transactionFutures.isEmpty() && (i = transactionFutures.firstKey()) <= newTI.getIndex(); ) {
-        transactionFutures.remove(i).complete(null);
-      }
+  private void completeTransactionFutures(TermIndex applied) {
+    if (applied == null) {
+      return;
     }
-    return false;
+    LOG.trace("{}: updated lastAppliedTermIndex to {}", getId(), applied);
+    for(;;) {
+      final CompletableFuture<Void> pending;
+      synchronized (transactionFutures) {
+        final Long first = transactionFutures.isEmpty() ? null : transactionFutures.firstKey();
+        if (first == null || first > applied.getIndex()) {
+          return;
+        }
+        pending = transactionFutures.remove(first);
+      }
+      // Completing the future can invoke query() inline.
+      pending.complete(null);
+    }
   }
 
   @Override
