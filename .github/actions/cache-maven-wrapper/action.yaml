@@ -41,6 +41,8 @@ runs:
       with:
         path: ~/.m2/wrapper
         key: ${{ steps.key.outputs.value }}
+        # Preserve the executable bit on bin/mvn.
+        download-method: gh
 
     - name: Get Maven Wrapper
       if: steps.restore.outputs.stash-hit != 'true'
