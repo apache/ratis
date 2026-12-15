@@ -92,6 +92,8 @@ runs:
       with:
         path: ~/.m2/wrapper
         key: ${{ steps.wrapper-key.outputs.value }}
+        # Preserve the executable bit on bin/mvn.
+        download-method: gh
 
     # Maven Wrapper is required, small, simple to get,
     # so download and store it instead of relying on populate-cache.
