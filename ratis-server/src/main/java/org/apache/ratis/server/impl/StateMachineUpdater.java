@@ -131,8 +131,8 @@ class StateMachineUpdater implements Runnable {
   void start() {
     //wait for RaftServerImpl and ServerState constructors to complete
     stateMachineMetrics.get();
-    updater.start();
     notifyAppliedIndex(appliedIndex.get());
+    updater.start();
   }
 
   private void stop() {
@@ -200,13 +200,15 @@ class StateMachineUpdater implements Runnable {
         waitForCommit(applyLogFutures);
 
         if (state == State.RELOAD) {
+          // Finish prior notifications and propagate any failure before reload resets the state to RUNNING.
+          applyLogFutures.get();
           reload();
         }
 
         applyLogFutures = applyLog(applyLogFutures);
         checkAndTakeSnapshot(applyLogFutures);
 
-        if (shouldStop()) {
+        if (state == State.EXCEPTION || shouldStop()) {
           applyLogFutures.get();
           stop();
         }
@@ -276,16 +278,33 @@ class StateMachineUpdater implements Runnable {
         final long incremented = appliedIndex.incrementAndGet(debugIndexChange);
         Preconditions.assertTrue(incremented == nextIndex);
         if (f != null) {
-          CompletableFuture<Message> exceptionHandledFuture = f.exceptionally(ex -> {
+          final CompletableFuture<Message> exceptionHandledFuture = f.exceptionally(ex -> {
             LOG.error("Exception while {}: applying txn index={}, nextLog={}", this, nextIndex,
                     LogProtoUtils.toLogEntryString(next), ex);
             return null;
           });
+          // Even after a notification fails, shutdown must wait for every dispatched write.
           applyLogFutures = applyLogFutures.thenCombine(exceptionHandledFuture, (v, message) -> null);
-          f.thenAccept(m -> notifyAppliedIndex(incremented));
-        } else {
-          notifyAppliedIndex(incremented);
         }
+
+        final long term = next.getTerm();
+        applyLogFutures = applyLogFutures.thenRun(() -> {
+          try {
+            if (f == null) {
+              stateMachine.event().notifyTermIndexUpdated(term, incremented);
+            }
+
+            if (f == null || !f.isCompletedExceptionally()) {
+              notifyAppliedIndex(incremented);
+            }
+          } catch (Throwable t) {
+            state = State.EXCEPTION;
+            notifyUpdater();
+            // Initiate shutdown before waiting for the remaining writes.
+            server.close(t, false);
+            throw t;
+          }
+        });
       } else {
         LOG.debug("{}: logEntry {} is null. There may be snapshot to load. state:{}",
             this, nextIndex, state);

@@ -58,13 +58,8 @@ public class BaseStateMachine implements StateMachine, StateMachine.DataApi,
   private volatile RaftGroupId groupId;
   private final LifeCycle lifeCycle = new LifeCycle(JavaUtils.getClassSimpleName(getClass()));
 
-  private final AtomicReference<TermIndex> lastAppliedTermIndex = new AtomicReference<>();
-
+  private final AtomicReference<TermIndex> lastAppliedTermIndex = new AtomicReference<>(TermIndex.INITIAL_VALUE);
   private final SortedMap<Long, CompletableFuture<Void>> transactionFutures = new TreeMap<>();
-
-  public BaseStateMachine() {
-    setLastAppliedTermIndex(TermIndex.INITIAL_VALUE);
-  }
 
   public RaftPeerId getId() {
     return server.isDone()? server.join().getId(): null;
@@ -132,11 +127,17 @@ public class BaseStateMachine implements StateMachine, StateMachine.DataApi,
 
   protected void setLastAppliedTermIndex(TermIndex newTI) {
     lastAppliedTermIndex.set(newTI);
+    if (newTI != null) {
+      completeTransactionFutures(newTI.getIndex());
+    }
   }
 
   @Override
   public void notifyTermIndexUpdated(long term, long index) {
-    updateLastAppliedTermIndex(term, index);
+    // A later transaction may have already advanced the applied index.
+    final TermIndex applied = lastAppliedTermIndex.updateAndGet(
+        previous -> previous == null || previous.getIndex() < index ? TermIndex.valueOf(term, index) : previous);
+    completeTransactionFutures(applied.getIndex());
   }
 
   protected boolean updateLastAppliedTermIndex(long term, long index) {
@@ -153,15 +154,25 @@ public class BaseStateMachine implements StateMachine, StateMachine.DataApi,
             () -> getId() + ": Failed updateLastAppliedTermIndex: newTI = "
                 + newTI + " < oldTI = " + oldTI);
       }
+      completeTransactionFutures(newTI.getIndex());
       return true;
     }
-
-    synchronized (transactionFutures) {
-      for(long i; !transactionFutures.isEmpty() && (i = transactionFutures.firstKey()) <= newTI.getIndex(); ) {
-        transactionFutures.remove(i).complete(null);
-      }
-    }
     return false;
+  }
+
+  private void completeTransactionFutures(long appliedIndex) {
+    for(;;) {
+      final CompletableFuture<Void> pending;
+      synchronized (transactionFutures) {
+        final Long first = transactionFutures.isEmpty() ? null : transactionFutures.firstKey();
+        if (first == null || first > appliedIndex) {
+          return;
+        }
+        pending = transactionFutures.remove(first);
+      }
+      // Completing the future can invoke query() inline.
+      pending.complete(null);
+    }
   }
 
   @Override
