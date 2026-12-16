@@ -57,6 +57,7 @@ class InstallSnapshotRequests implements Iterable<InstallSnapshotRequestProto> {
 
   /** Maximum chunk size. */
   private final int snapshotChunkMaxSize;
+  private final boolean installSnapshotCallIdEnabled;
   /** The total size of snapshot files. */
   private final long totalSize;
   /** The total number of snapshot files. */
@@ -64,12 +65,13 @@ class InstallSnapshotRequests implements Iterable<InstallSnapshotRequestProto> {
 
 
   InstallSnapshotRequests(RaftServer.Division server, RaftPeerId followerId,
-      String requestId, SnapshotInfo snapshot, int snapshotChunkMaxSize) {
+      String requestId, SnapshotInfo snapshot, int snapshotChunkMaxSize, boolean installSnapshotCallIdEnabled) {
     this.server = server;
     this.followerId = followerId;
     this.requestId = requestId;
     this.snapshot = snapshot;
     this.snapshotChunkMaxSize = snapshotChunkMaxSize;
+    this.installSnapshotCallIdEnabled = installSnapshotCallIdEnabled;
     final List<FileInfo> files = snapshot.getFiles();
     this.totalSize = files.stream().mapToLong(FileInfo::getFileSize).reduce(Long::sum).orElseThrow(
             () -> new IllegalStateException("Failed to compute total size for snapshot " + snapshot));
@@ -146,7 +148,7 @@ class InstallSnapshotRequests implements Iterable<InstallSnapshotRequestProto> {
       synchronized (server) {
         final SnapshotChunkProto.Builder b = LeaderProtoUtils.toSnapshotChunkProtoBuilder(
             requestId, requestIndex++, snapshot.getTermIndex(), chunk, totalSize, done);
-        return LeaderProtoUtils.toInstallSnapshotRequestProto(server, followerId, b);
+        return LeaderProtoUtils.toInstallSnapshotRequestProto(server, followerId, b, installSnapshotCallIdEnabled);
       }
     }
   }

@@ -24,6 +24,7 @@ import org.apache.ratis.proto.RaftProtos.InstallSnapshotRequestProto.Notificatio
 import org.apache.ratis.proto.RaftProtos.InstallSnapshotRequestProto.SnapshotChunkProto;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
 import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.rpc.CallId;
 import org.apache.ratis.server.RaftConfiguration;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.protocol.TermIndex;
@@ -47,26 +48,27 @@ final class LeaderProtoUtils {
   }
 
   static InstallSnapshotRequestProto toInstallSnapshotRequestProto(
-      RaftServer.Division server, RaftPeerId replyId, SnapshotChunkProto.Builder chunk) {
-    return toInstallSnapshotRequestProtoBuilder(server, replyId)
+      RaftServer.Division server, RaftPeerId replyId, SnapshotChunkProto.Builder chunk, boolean callIdEnabled) {
+    return toInstallSnapshotRequestProtoBuilder(server, replyId, callIdEnabled)
         .setSnapshotChunk(chunk)
         .build();
   }
 
   static InstallSnapshotRequestProto toInstallSnapshotRequestProto(
-      RaftServer.Division server, RaftPeerId replyId, TermIndex firstAvailable) {
-    return toInstallSnapshotRequestProtoBuilder(server, replyId)
+      RaftServer.Division server, RaftPeerId replyId, TermIndex firstAvailable, boolean callIdEnabled) {
+    return toInstallSnapshotRequestProtoBuilder(server, replyId, callIdEnabled)
         .setNotification(NotificationProto.newBuilder().setFirstAvailableTermIndex(firstAvailable.toProto()))
         .build();
   }
 
   private static InstallSnapshotRequestProto.Builder toInstallSnapshotRequestProtoBuilder(
-      RaftServer.Division server, RaftPeerId replyId) {
+      RaftServer.Division server, RaftPeerId replyId, boolean callIdEnabled) {
     // term is not going to used by installSnapshot to update the RaftConfiguration
     final RaftConfiguration conf = server.getRaftConf();
     final LogEntryProto confLogEntryProto = LogProtoUtils.toLogEntryProto(conf, null, conf.getLogEntryIndex());
     return InstallSnapshotRequestProto.newBuilder()
-        .setServerRequest(ClientProtoUtils.toRaftRpcRequestProtoBuilder(server.getMemberId(), replyId))
+        .setServerRequest(ClientProtoUtils.toRaftRpcRequestProtoBuilder(server.getMemberId(), replyId)
+            .setCallId(callIdEnabled ? CallId.getAndIncrement() : CallId.getDefault()))
         .setLeaderTerm(server.getInfo().getCurrentTerm())
         .setLastRaftConfigurationLogEntryProto(confLogEntryProto);
   }

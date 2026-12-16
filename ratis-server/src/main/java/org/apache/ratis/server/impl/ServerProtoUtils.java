@@ -84,10 +84,9 @@ final class ServerProtoUtils {
   }
 
   static InstallSnapshotReplyProto toInstallSnapshotReplyProto(
-      RaftPeerId requestorId, RaftGroupMemberId replyId,
+      RaftPeerId requestorId, RaftGroupMemberId replyId, long callId,
       long currentTerm, int requestIndex, InstallSnapshotResult result) {
-    final RaftRpcReplyProto.Builder rb = toRaftRpcReplyProtoBuilder(requestorId,
-        replyId, null, isSuccess(result));
+    final RaftRpcReplyProto.Builder rb = toRaftRpcReplyProtoBuilder(requestorId, replyId, callId, isSuccess(result));
     final InstallSnapshotReplyProto.Builder builder = InstallSnapshotReplyProto
         .newBuilder().setServerReply(rb).setTerm(currentTerm).setResult(result)
         .setRequestIndex(requestIndex);
@@ -95,12 +94,12 @@ final class ServerProtoUtils {
   }
 
   static InstallSnapshotReplyProto toInstallSnapshotReplyProto(
-      RaftPeerId requestorId, RaftGroupMemberId replyId,
+      RaftPeerId requestorId, RaftGroupMemberId replyId, long callId,
       long currentTerm, InstallSnapshotResult result, long installedSnapshotIndex) {
     final boolean success = isSuccess(result);
     Preconditions.assertTrue(success || installedSnapshotIndex == RaftLog.INVALID_LOG_INDEX,
         () -> "result=" + result + " but installedSnapshotIndex=" + installedSnapshotIndex);
-    final RaftRpcReplyProto.Builder rb = toRaftRpcReplyProtoBuilder(requestorId, replyId, null, success);
+    final RaftRpcReplyProto.Builder rb = toRaftRpcReplyProtoBuilder(requestorId, replyId, callId, success);
     return InstallSnapshotReplyProto.newBuilder()
         .setServerReply(rb)
         .setTerm(currentTerm)
@@ -110,9 +109,9 @@ final class ServerProtoUtils {
   }
 
   static InstallSnapshotReplyProto toInstallSnapshotReplyProto(
-      RaftPeerId requestorId, RaftGroupMemberId replyId,
+      RaftPeerId requestorId, RaftGroupMemberId replyId, long callId,
       long currentTerm, InstallSnapshotResult result) {
-    return toInstallSnapshotReplyProto(requestorId, replyId, currentTerm, result, RaftLog.INVALID_LOG_INDEX);
+    return toInstallSnapshotReplyProto(requestorId, replyId, callId, currentTerm, result, RaftLog.INVALID_LOG_INDEX);
   }
 
   static ReadIndexRequestProto toReadIndexRequestProto(
