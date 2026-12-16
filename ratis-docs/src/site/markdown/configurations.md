@@ -523,6 +523,25 @@ the leader won't send snapshots to follower.
 It will just send a notification to that follower instead.
 The follower's statemachine is responsible for fetching and installing snapshot by some other means.
 
+| **Property**    | `raft.server.log.appender.install.snapshot.call-id.enabled` |
+|:----------------|:-----------------------------------------------------------|
+| **Description** | Assign a call ID to each InstallSnapshot chunk and notification |
+| **Type**        | boolean                                                    |
+| **Default**     | false                                                      |
+
+During a rolling upgrade, leave this setting `false` on all servers. The leader sends call ID `0`, which matches
+the replies from older followers. Upgraded followers echo the request's call ID in either mode. Upgrade all members,
+including listeners, before setting it to `true` and restarting the servers that can become leader. Each log appender
+reads the setting when it is created, so all chunks of a transfer use the same mode.
+
+When enabled, Netty uses the call ID to match replies to requests, and both Netty and gRPC use call IDs to detect
+stale snapshot chunks. An upgraded Netty leader can time out waiting for a snapshot reply from an older follower
+that still returns `0`. Older followers can also reject a new leader's chunks after seeing call IDs from another leader.
+
+This setting is temporary. In the next major release, Ratis will remove it and always assign call IDs to
+InstallSnapshot requests. Upgrade every snapshot recipient to a version that echoes call IDs before allowing a
+leader from that major release to send snapshots.
+
 | **Property**    | `raft.server.log.appender.wait-time.min`       |
 |:----------------|:-----------------------------------------------|
 | **Description** | wait time between two subsequent AppendEntries |

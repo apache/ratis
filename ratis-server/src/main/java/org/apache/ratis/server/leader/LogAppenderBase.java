@@ -55,6 +55,7 @@ public abstract class LogAppenderBase implements LogAppender {
 
   private final DataQueue<EntryWithData> buffer;
   private final int snapshotChunkMaxSize;
+  private final boolean installSnapshotCallIdEnabled;
 
   private final LogAppenderDaemon daemon;
   private final AwaitForSignal eventAwaitForSignal;
@@ -70,6 +71,7 @@ public abstract class LogAppenderBase implements LogAppender {
 
     final RaftProperties properties = server.getRaftServer().getProperties();
     this.snapshotChunkMaxSize = RaftServerConfigKeys.Log.Appender.snapshotChunkSizeMax(properties).getSizeInt();
+    this.installSnapshotCallIdEnabled = RaftServerConfigKeys.Log.Appender.installSnapshotCallIdEnabled(properties);
 
     final SizeInBytes bufferByteLimit = RaftServerConfigKeys.Log.Appender.bufferByteLimit(properties);
     final int bufferElementLimit = RaftServerConfigKeys.Log.Appender.bufferElementLimit(properties);
@@ -274,12 +276,14 @@ public abstract class LogAppenderBase implements LogAppender {
   public InstallSnapshotRequestProto newInstallSnapshotNotificationRequest(TermIndex firstAvailableLogTermIndex) {
     Preconditions.assertTrue(firstAvailableLogTermIndex.getIndex() >= 0);
     synchronized (server) {
-      return LeaderProtoUtils.toInstallSnapshotRequestProto(server, getFollowerId(), firstAvailableLogTermIndex);
+      return LeaderProtoUtils.toInstallSnapshotRequestProto(
+          server, getFollowerId(), firstAvailableLogTermIndex, installSnapshotCallIdEnabled);
     }
   }
 
   @Override
   public Iterable<InstallSnapshotRequestProto> newInstallSnapshotRequests(String requestId, SnapshotInfo snapshot) {
-    return new InstallSnapshotRequests(server, getFollowerId(), requestId, snapshot, snapshotChunkMaxSize);
+    return new InstallSnapshotRequests(
+        server, getFollowerId(), requestId, snapshot, snapshotChunkMaxSize, installSnapshotCallIdEnabled);
   }
 }
