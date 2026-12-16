@@ -22,9 +22,16 @@ import org.apache.ratis.server.impl.MiniRaftCluster;
 import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.conf.ConfUtils;
 import org.apache.ratis.conf.RaftProperties;
+import org.apache.ratis.proto.ExamplesProtos.FileStoreRequestProto;
+import org.apache.ratis.proto.RaftProtos.LogEntryProto;
+import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
+import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
+import org.apache.ratis.protocol.Message;
+import org.apache.ratis.server.raftlog.LogProtoUtils;
 import org.apache.ratis.statemachine.StateMachine;
 import org.apache.ratis.util.LogUtils;
 import org.apache.ratis.util.SizeInBytes;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -52,6 +59,29 @@ public abstract class FileStoreAsyncBaseTest<CLUSTER extends MiniRaftCluster>
   }
 
   static final int NUM_PEERS = 3;
+
+  @Test
+  public void testAppliedIndexWaitsForEarlierFileOperations() {
+    final CompletableFuture<Message> first = new CompletableFuture<>();
+    final CompletableFuture<Message> second = new CompletableFuture<>();
+    try (FileStoreStateMachine sm = new FileStoreStateMachine(getProperties()) {
+      @Override
+      CompletableFuture<Message> applyFileOperation(LogEntryProto entry, FileStoreRequestProto request) {
+        return entry.getIndex() == 1 ? first : second;
+      }
+    }) {
+      final long initial = sm.getLastAppliedTermIndex().getIndex();
+      final StateMachineLogEntryProto txn = StateMachineLogEntryProto.getDefaultInstance();
+      sm.applyTransaction(sm.startTransaction(LogProtoUtils.toLogEntryProto(txn, 1, 1), RaftPeerRole.FOLLOWER));
+      final CompletableFuture<Message> reply = sm.applyTransaction(
+          sm.startTransaction(LogProtoUtils.toLogEntryProto(txn, 1, 2), RaftPeerRole.FOLLOWER));
+      second.complete(Message.EMPTY);
+      Assertions.assertEquals(initial, sm.getLastAppliedTermIndex().getIndex());
+      first.complete(Message.EMPTY);
+      Assertions.assertSame(Message.EMPTY, reply.join());
+      Assertions.assertEquals(2, sm.getLastAppliedTermIndex().getIndex());
+    }
+  }
 
   @Test
   public void testFileStoreAsync() throws Exception {
