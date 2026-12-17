@@ -290,7 +290,7 @@ public class TestReadIndex {
     when(fixture.stateMachine.query(any())).thenAnswer(invocation -> CompletableFuture.completedFuture(value.get()));
 
     final CompletableFuture<Message> atWrite = fixture.readAt(1);
-    // Observe which notification releases the read. A rejected write skips its own notification.
+    // A rejected write must release the read at its own index.
     final CompletableFuture<Long> releasedAt = fixture.reads.waitToAdvance(1, () -> null);
     updater.start();
     try {
@@ -306,7 +306,7 @@ public class TestReadIndex {
         value.set(newValue);
         write.complete(Message.EMPTY);
       }
-      Assertions.assertEquals(rejectWrite ? 2L : 1L, releasedAt.get(5, TimeUnit.SECONDS).longValue());
+      Assertions.assertEquals(1L, releasedAt.get(5, TimeUnit.SECONDS).longValue());
       final Message expected = rejectWrite ? oldValue : newValue;
       Assertions.assertSame(expected, atWrite.get(5, TimeUnit.SECONDS));
       Assertions.assertSame(expected, atLast.get(5, TimeUnit.SECONDS));

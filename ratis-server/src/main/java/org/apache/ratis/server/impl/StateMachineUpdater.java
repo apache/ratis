@@ -275,23 +275,15 @@ class StateMachineUpdater implements Runnable {
         final CompletableFuture<Message> f = server.applyLogToStateMachine(next);
         final long incremented = appliedIndex.incrementAndGet(debugIndexChange);
         Preconditions.assertTrue(incremented == nextIndex);
-        // ReadIndex may release all reads through this index. Wait for earlier writes without blocking dispatch.
         if (f == null) {
           applyLogFutures = applyLogFutures.thenRun(() -> notifyAppliedIndex(incremented));
         } else {
-          // An application-level failure skips this notification but must not prevent later entries from applying.
-          final CompletableFuture<Boolean> success = f.handle((message, ex) -> {
-            if (ex != null) {
-              LOG.error("Exception while {}: applying txn index={}, nextLog={}", this, nextIndex,
-                  LogProtoUtils.toLogEntryString(next), ex);
-            }
-            return ex == null;
+          final CompletableFuture<Message> handled = f.exceptionally(ex -> {
+            LOG.error("Exception while {}: applying txn index={}, nextLog={}", this, nextIndex,
+                LogProtoUtils.toLogEntryString(next), ex);
+            return null;
           });
-          applyLogFutures = applyLogFutures.thenAcceptBoth(success, (ignored, appliedSuccessfully) -> {
-            if (appliedSuccessfully) {
-              notifyAppliedIndex(incremented);
-            }
-          });
+          applyLogFutures = applyLogFutures.runAfterBoth(handled, () -> notifyAppliedIndex(incremented));
         }
       } else {
         LOG.debug("{}: logEntry {} is null. There may be snapshot to load. state:{}",

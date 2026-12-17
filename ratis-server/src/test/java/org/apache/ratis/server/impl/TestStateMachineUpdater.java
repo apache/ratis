@@ -88,7 +88,7 @@ public class TestStateMachineUpdater {
       first.complete(Message.EMPTY);
       updater.stopAndJoin();
     }
-    Assertions.assertEquals(2, applied.get());
+    Assertions.assertEquals(3, applied.get());
   }
 
   @ParameterizedTest
