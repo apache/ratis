@@ -128,16 +128,15 @@ public class TestStateMachineUpdater {
       throw new IllegalStateException("Injected apply failure");
     }).when(stateMachine).notifyTermIndexUpdated(1, 1);
 
-    final LogEntryProto entry = LogProtoUtils.toLogEntryProto(0L, 1, 1);
+    final LogEntryProto entry = LogEntryProto.newBuilder().setTerm(1).setIndex(1).build();
     Mockito.when(log.get(1)).thenReturn(entry);
     Mockito.when(log.getLastCommittedIndex()).thenAnswer(invocation -> {
       if (applyThread.isDone() && Thread.currentThread() != applyThread.get()) {
-        // The external close has entered stopAndJoin.
+        // stopAndJoin has already checked for EXCEPTION when it reads the committed index.
         stopIndexRead.countDown();
       }
       return 1L;
     });
-
     Mockito.when(server.applyLogToStateMachine(entry)).thenAnswer(invocation -> {
       stateMachine.notifyTermIndexUpdated(1, 1);
       return null;
