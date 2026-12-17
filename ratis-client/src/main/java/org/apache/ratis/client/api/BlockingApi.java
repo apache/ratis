@@ -84,7 +84,7 @@ public interface BlockingApi {
 
   /**
    * Send the given stale-read message to the given server (not the raft service).
-   * If the server commit index is larger than or equal to the given min-index, the request will be processed.
+   * If the server has committed minIndex, it waits for the state machine to apply entries through minIndex.
    * Otherwise, the server throws a {@link org.apache.ratis.protocol.exceptions.StaleReadException}.
    *
    * @param message The request message.
