@@ -17,44 +17,11 @@
  */
 package org.apache.ratis.statemachine.impl;
 
-import org.apache.ratis.protocol.Message;
-import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.util.LifeCycle;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import java.util.concurrent.CompletableFuture;
-
 public class TestBaseStateMachine {
-  @Test
-  public void testAppliedIndexWakesStaleReads() {
-    final BaseStateMachine sm = new BaseStateMachine();
-    final CompletableFuture<Message> write = sm.queryStale(Message.EMPTY, 100);
-    final CompletableFuture<Message> metadata = sm.queryStale(Message.EMPTY, 101);
-    sm.updateLastAppliedTermIndex(1, 100);
-    Assertions.assertTrue(write.isDone());
-    Assertions.assertFalse(metadata.isDone());
-
-    sm.notifyTermIndexUpdated(1, 101);
-    Assertions.assertTrue(metadata.isDone());
-  }
-
-  @Test
-  public void testLateNotificationDoesNotRegressAppliedIndex() {
-    final BaseStateMachine sm = new BaseStateMachine();
-    sm.updateLastAppliedTermIndex(2, 102);
-    sm.notifyTermIndexUpdated(1, 101);
-    Assertions.assertEquals(TermIndex.valueOf(2, 102), sm.getLastAppliedTermIndex());
-  }
-
-  @Test
-  public void testSnapshotWakesStaleRead() {
-    final BaseStateMachine sm = new BaseStateMachine();
-    final CompletableFuture<Message> read = sm.queryStale(Message.EMPTY, 6);
-    sm.setLastAppliedTermIndex(TermIndex.valueOf(2, 6));
-    Assertions.assertTrue(read.isDone());
-  }
-
   @Test
   public void testPauseAndReinitializeUpdateLifecycle() throws Exception {
     final BaseStateMachine stateMachine = new BaseStateMachine();

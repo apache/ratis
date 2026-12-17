@@ -193,8 +193,6 @@ public interface StateMachine extends Closeable {
      * This method will be invoked when a {@link MetadataProto}
      * or {@link RaftConfigurationProto} is processed.
      * For {@link StateMachineLogEntryProto}, this method will not be invoked.
-     * A later transaction may advance the applied index before or during this callback.
-     * Implementations that update the applied index here must ensure it never decreases.
      *
      * @param term The term of the log entry
      * @param index The index of the log entry

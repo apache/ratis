@@ -19,6 +19,7 @@ package org.apache.ratis.server.impl;
 
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
+import org.apache.ratis.proto.RaftProtos.RaftConfigurationProto;
 import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftGroupId;
@@ -90,38 +91,26 @@ public class TestStateMachineUpdater {
     Assertions.assertEquals(2, applied.get());
   }
 
-  @Test
-  public void testNotificationFailureDuringReload() throws Exception {
-    Mockito.when(log.getLastCommittedIndex()).thenReturn(3L);
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testTrailingNonTransactionWaitsForWrite(boolean metadata) throws Exception {
+    Mockito.when(log.getLastCommittedIndex()).thenReturn(2L);
     final CompletableFuture<Message> first = mockWrite(1);
-    Mockito.when(log.get(2)).thenReturn(LogProtoUtils.toLogEntryProto(1L, 1, 2));
-    final LogEntryProto last = LogProtoUtils.toLogEntryProto(StateMachineLogEntryProto.getDefaultInstance(), 1, 3);
-    final CompletableFuture<Message> later = new CompletableFuture<>();
-    Mockito.when(log.get(3)).thenReturn(last);
-    Mockito.when(stateMachine.getLifeCycleState()).thenReturn(LifeCycle.State.PAUSED);
-    final IllegalStateException failure = new IllegalStateException("Injected failure");
-    Mockito.doThrow(failure).when(stateMachine).notifyTermIndexUpdated(1, 2);
-    Mockito.when(server.applyLogToStateMachine(last)).thenAnswer(invocation -> {
-      // Request reload after the callback fails but before the updater checks its state.
-      CompletableFuture.runAsync(() -> first.complete(Message.EMPTY)).get(5, TimeUnit.SECONDS);
-      updater.reloadStateMachine();
-      return later;
-    });
-
+    final LogEntryProto last = metadata ? LogProtoUtils.toLogEntryProto(1L, 1, 2)
+        : LogEntryProto.newBuilder().setTerm(1).setIndex(2)
+            .setConfigurationEntry(RaftConfigurationProto.getDefaultInstance()).build();
+    Mockito.when(log.get(2)).thenReturn(last);
     updater.start();
     try {
-      Mockito.verify(server, Mockito.timeout(5000)).close(failure, false);
-      Mockito.verify(stateMachine, Mockito.never()).close();
-      later.complete(Message.EMPTY);
-      Mockito.verify(server, Mockito.timeout(5000)).close();
+      // The updater checks for a snapshot after dispatching both entries.
+      Mockito.verify(server.getSnapshotRequestHandler(), Mockito.timeout(5000).atLeastOnce())
+          .shouldTriggerTakingSnapshot();
+      Assertions.assertEquals(0, applied.get());
     } finally {
       first.complete(Message.EMPTY);
-      later.complete(Message.EMPTY);
       updater.stopAndJoin();
     }
-    Mockito.verify(stateMachine, Mockito.never()).reinitialize();
-    Mockito.verify(stateMachine).close();
-    Assertions.assertEquals(1, applied.get());
+    Assertions.assertEquals(2, applied.get());
   }
 
   @ParameterizedTest
@@ -147,6 +136,11 @@ public class TestStateMachineUpdater {
         stopIndexRead.countDown();
       }
       return 1L;
+    });
+
+    Mockito.when(server.applyLogToStateMachine(entry)).thenAnswer(invocation -> {
+      stateMachine.notifyTermIndexUpdated(1, 1);
+      return null;
     });
 
     final LifeCycle lifeCycle = new LifeCycle("test-server");

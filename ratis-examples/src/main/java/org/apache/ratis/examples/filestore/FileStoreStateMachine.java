@@ -33,7 +33,6 @@ import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.server.RaftServer;
-import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.server.storage.RaftStorage;
 import org.apache.ratis.statemachine.StateMachineStorage;
 import org.apache.ratis.statemachine.TransactionContext;
@@ -67,7 +66,6 @@ public class FileStoreStateMachine extends BaseStateMachine {
   private final SimpleStateMachineStorage storage = new SimpleStateMachineStorage();
 
   private final FileStore files;
-  private CompletableFuture<Void> previousApply = CompletableFuture.completedFuture(null);
 
   public FileStoreStateMachine(RaftProperties properties) {
     this.files = new FileStore(this::getId, properties);
@@ -270,25 +268,12 @@ public class FileStoreStateMachine extends BaseStateMachine {
   @Override
   public CompletableFuture<Message> applyTransaction(TransactionContext trx) {
     final LogEntryProto entry = trx.getLogEntry();
-    final TermIndex termIndex = TermIndex.valueOf(entry);
-    final CompletableFuture<Message> operation = applyFileOperation(entry, getProto(trx, entry));
-    // applyTransaction is called in log order, but file operations may finish out of order.
-    final CompletableFuture<Message> applied = previousApply.thenCombine(operation, (ignored, reply) -> {
-      updateLastAppliedTermIndex(termIndex);
-      return reply;
-    });
-    // A failed request must not prevent subsequent entries from being applied.
-    previousApply = applied.handle((reply, error) -> {
-      if (error != null) {
-        LOG.error("{}: Failed to apply file operation at {}", getId(), termIndex, error);
-      }
-      return null;
-    });
-    return applied;
-  }
 
-  CompletableFuture<Message> applyFileOperation(LogEntryProto entry, FileStoreRequestProto request) {
     final long index = entry.getIndex();
+    updateLastAppliedTermIndex(entry.getTerm(), index);
+
+    final FileStoreRequestProto request = getProto(trx, entry);
+
     switch(request.getRequestCase()) {
       case DELETE:
         return delete(index, request.getDelete());

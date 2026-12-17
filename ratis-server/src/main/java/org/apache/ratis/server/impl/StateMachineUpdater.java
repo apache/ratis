@@ -200,15 +200,13 @@ class StateMachineUpdater implements Runnable {
         waitForCommit(applyLogFutures);
 
         if (state == State.RELOAD) {
-          // Finish prior notifications and propagate any failure before reload resets the state to RUNNING.
-          applyLogFutures.get();
           reload();
         }
 
         applyLogFutures = applyLog(applyLogFutures);
         checkAndTakeSnapshot(applyLogFutures);
 
-        if (state == State.EXCEPTION || shouldStop()) {
+        if (shouldStop()) {
           applyLogFutures.get();
           stop();
         }
@@ -277,34 +275,24 @@ class StateMachineUpdater implements Runnable {
         final CompletableFuture<Message> f = server.applyLogToStateMachine(next);
         final long incremented = appliedIndex.incrementAndGet(debugIndexChange);
         Preconditions.assertTrue(incremented == nextIndex);
-        if (f != null) {
-          final CompletableFuture<Message> exceptionHandledFuture = f.exceptionally(ex -> {
-            LOG.error("Exception while {}: applying txn index={}, nextLog={}", this, nextIndex,
-                    LogProtoUtils.toLogEntryString(next), ex);
-            return null;
-          });
-          // Even after a notification fails, shutdown must wait for every dispatched write.
-          applyLogFutures = applyLogFutures.thenCombine(exceptionHandledFuture, (v, message) -> null);
-        }
-
-        final long term = next.getTerm();
-        applyLogFutures = applyLogFutures.thenRun(() -> {
-          try {
-            if (f == null) {
-              stateMachine.event().notifyTermIndexUpdated(term, incremented);
+        // ReadIndex may release all reads through this index. Wait for earlier writes without blocking dispatch.
+        if (f == null) {
+          applyLogFutures = applyLogFutures.thenRun(() -> notifyAppliedIndex(incremented));
+        } else {
+          // An application-level failure skips this notification but must not prevent later entries from applying.
+          final CompletableFuture<Boolean> success = f.handle((message, ex) -> {
+            if (ex != null) {
+              LOG.error("Exception while {}: applying txn index={}, nextLog={}", this, nextIndex,
+                  LogProtoUtils.toLogEntryString(next), ex);
             }
-
-            if (f == null || !f.isCompletedExceptionally()) {
+            return ex == null;
+          });
+          applyLogFutures = applyLogFutures.thenAcceptBoth(success, (ignored, appliedSuccessfully) -> {
+            if (appliedSuccessfully) {
               notifyAppliedIndex(incremented);
             }
-          } catch (Throwable t) {
-            state = State.EXCEPTION;
-            notifyUpdater();
-            // Initiate shutdown before waiting for the remaining writes.
-            server.close(t, false);
-            throw t;
-          }
-        });
+          });
+        }
       } else {
         LOG.debug("{}: logEntry {} is null. There may be snapshot to load. state:{}",
             this, nextIndex, state);
