@@ -30,7 +30,7 @@ JACOCO_VERSION=$(${MVN} help:evaluate -Dexpression=jacoco.version -q -DforceStdo
 
 #Install jacoco cli
 ${MVN} --non-recursive \
-  org.apache.maven.plugins:maven-dependency-plugin:3.6.1:copy \
+  org.apache.maven.plugins:maven-dependency-plugin:copy \
   -Dartifact=org.jacoco:org.jacoco.cli:${JACOCO_VERSION}:jar:nodeps
 
 jacoco() {
