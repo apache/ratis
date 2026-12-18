@@ -107,6 +107,28 @@ public abstract class RaftStateMachineExceptionTests<CLUSTER extends MiniRaftClu
   }
 
   @Test
+  public void testPendingReadReleasedOnExceptionalCompletion() throws Exception {
+    runWithNewCluster(1, cluster -> {
+      final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
+      final ReadRequests reads = RaftServerTestUtil.getState(leader).getReadRequests();
+      try (final RaftClient client = cluster.createClient(leader.getId())) {
+        final long index = leader.getRaftLog().getNextIndex();
+        final CompletableFuture<Long> applied = reads.waitToAdvance(index, () -> null);
+        Assertions.assertFalse(applied.isDone());
+
+        final RaftClientRequest request = cluster.newRaftClientRequest(
+            client.getId(), leader.getId(), new SimpleMessage("write"));
+        final RaftClientReply reply = client.getClientRpc().sendRequest(request);
+        Assertions.assertFalse(reply.isSuccess());
+        Assertions.assertNotNull(reply.getStateMachineException());
+        Assertions.assertEquals(index, reply.getLogIndex());
+        // A transaction that completes exceptionally must still release reads waiting for its log index.
+        Assertions.assertEquals(index, applied.get(5, TimeUnit.SECONDS).longValue());
+      }
+    });
+  }
+
+  @Test
   public void testRetryOnStateMachineException() throws Exception {
     runWithNewCluster(3, this::runTestRetryOnStateMachineException);
   }
@@ -125,12 +147,6 @@ public abstract class RaftStateMachineExceptionTests<CLUSTER extends MiniRaftClu
       RaftClientReply reply = rpc.sendRequest(r);
       Assertions.assertFalse(reply.isSuccess());
       Assertions.assertNotNull(reply.getStateMachineException());
-
-      // A rejected write must still release reads waiting for its log index.
-      final ReadRequests reads = RaftServerTestUtil.getState(cluster.getDivision(leaderId)).getReadRequests();
-      final long index = reply.getLogIndex();
-      Assertions.assertTrue(index > oldLastApplied);
-      Assertions.assertTrue(reads.waitToAdvance(index, () -> null).get(5, TimeUnit.SECONDS) >= index);
 
       // retry with the same callId
       for (int i = 0; i < 5; i++) {
