@@ -107,6 +107,7 @@ public final class GrpcServicesImpl
     private SslContext adminSslContext;
     private String clientHost;
     private int clientPort;
+    private int slidingWindowElementLimit;
     private SslContext clientSslContext;
     private String serverHost;
     private int serverPort;
@@ -138,6 +139,7 @@ public final class GrpcServicesImpl
       this.clientPort = GrpcConfigKeys.Client.port(properties);
       this.serverHost = GrpcConfigKeys.Server.host(properties);
       this.serverPort = GrpcConfigKeys.Server.port(properties);
+      this.slidingWindowElementLimit = GrpcConfigKeys.Server.slidingWindowElementLimit(properties);
       this.messageSizeMax = GrpcConfigKeys.messageSizeMax(properties, LOG::info);
       this.flowControlWindow = GrpcConfigKeys.flowControlWindow(properties, LOG::info);
       this.requestTimeoutDuration = RaftServerConfigKeys.Rpc.requestTimeout(properties);
@@ -185,7 +187,7 @@ public final class GrpcServicesImpl
     }
 
     private GrpcClientProtocolService newGrpcClientProtocolService(ExecutorService executor) {
-      return new GrpcClientProtocolService(server::getId, server, executor);
+      return new GrpcClientProtocolService(server::getId, server, executor, slidingWindowElementLimit);
     }
 
     private GrpcServerProtocolService newGrpcServerProtocolService() {
