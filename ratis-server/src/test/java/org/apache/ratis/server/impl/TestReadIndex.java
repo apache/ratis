@@ -19,9 +19,12 @@ package org.apache.ratis.server.impl;
 
 import org.apache.ratis.client.impl.ClientProtoUtils;
 import org.apache.ratis.conf.RaftProperties;
+import org.apache.ratis.proto.RaftProtos.LogEntryProto;
+import org.apache.ratis.proto.RaftProtos.RaftConfigurationProto;
 import org.apache.ratis.proto.RaftProtos.ReadIndexReplyProto;
 import org.apache.ratis.proto.RaftProtos.ReadIndexRequestProto;
 import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
+import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
 import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientRequest;
@@ -35,6 +38,7 @@ import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.ServerNotReadyException;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.protocol.RaftServerAsynchronousProtocol;
+import org.apache.ratis.server.raftlog.LogProtoUtils;
 import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.statemachine.StateMachine;
 import org.apache.ratis.util.LifeCycle;
@@ -113,6 +117,70 @@ public class TestReadIndex {
     fixture.queries.remove().run();
     Assertions.assertSame(answer, first.get(5, TimeUnit.SECONDS));
     Assertions.assertSame(answer, second.get(5, TimeUnit.SECONDS));
+  }
+
+  @ParameterizedTest
+  @CsvSource({"false, false", "true, false", "false, true", "true, true"})
+  public void testTrailingEntryWaitsForPendingWrite(boolean metadata, boolean rejectWrite) throws Exception {
+    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE);
+    final Message query = Message.valueOf("query");
+    final Message oldValue = Message.valueOf("old");
+    final Message newValue = Message.valueOf("new");
+    when(fixture.stateMachine.query(query)).thenReturn(CompletableFuture.completedFuture(oldValue));
+    final CompletableFuture<Message> read = fixture.handler.readOnlyAsync(fixture.clientId,
+        fixture.readType, query, null);
+    fixture.reply.complete(fixture.successReply(1));
+    final CompletableFuture<Long> atWrite = fixture.reads.waitToAdvance(1, () -> null);
+    final CompletableFuture<Message> write = new CompletableFuture<>();
+    final StateMachineUpdater updater = fixture.newUpdaterWithTrailingEntry(write, metadata);
+
+    updater.start();
+    try {
+      Assertions.assertTrue(fixture.dispatched.await(5, TimeUnit.SECONDS), "Updater did not dispatch both entries");
+      Assertions.assertTrue(fixture.queries.isEmpty());
+      verify(fixture.stateMachine, never()).query(any());
+      final CompletableFuture<Long> atLast = fixture.reads.waitToAdvance(2, () -> null);
+      Assertions.assertFalse(atLast.isDone());
+
+      if (rejectWrite) {
+        write.completeExceptionally(new IllegalArgumentException("Rejected write"));
+      } else {
+        when(fixture.stateMachine.query(query)).thenReturn(CompletableFuture.completedFuture(newValue));
+        write.complete(Message.EMPTY);
+      }
+      Assertions.assertEquals(1L, atWrite.get(5, TimeUnit.SECONDS).longValue());
+      Assertions.assertEquals(2L, atLast.get(5, TimeUnit.SECONDS).longValue());
+      Assertions.assertEquals(1, fixture.queries.size());
+      fixture.queries.remove().run();
+      Assertions.assertSame(rejectWrite ? oldValue : newValue, read.get(5, TimeUnit.SECONDS));
+    } finally {
+      write.complete(Message.EMPTY);
+      updater.stopAndJoin();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testReadAtTrailingEntryAfterWriteApplied(boolean metadata) throws Exception {
+    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE);
+    final Message query = Message.valueOf("query");
+    final Message answer = Message.valueOf("answer");
+    when(fixture.stateMachine.query(query)).thenReturn(CompletableFuture.completedFuture(answer));
+    final StateMachineUpdater updater = fixture.newUpdaterWithTrailingEntry(
+        CompletableFuture.completedFuture(Message.EMPTY), metadata);
+
+    updater.start();
+    try {
+      Assertions.assertTrue(fixture.dispatched.await(5, TimeUnit.SECONDS), "Updater did not dispatch both entries");
+      final CompletableFuture<Message> read = fixture.handler.readOnlyAsync(fixture.clientId,
+          fixture.readType, query, null);
+      fixture.reply.complete(fixture.successReply(2));
+      Assertions.assertEquals(1, fixture.queries.size());
+      fixture.queries.remove().run();
+      Assertions.assertSame(answer, read.get(5, TimeUnit.SECONDS));
+    } finally {
+      updater.stopAndJoin();
+    }
   }
 
   @ParameterizedTest
@@ -400,6 +468,7 @@ public class TestReadIndex {
     private final RaftServerAsynchronousProtocol rpc = mock(RaftServerAsynchronousProtocol.class);
     private final CompletableFuture<ReadIndexReplyProto> reply = new CompletableFuture<>();
     private final Queue<Runnable> queries = new ArrayDeque<>();
+    private final CountDownLatch dispatched = new CountDownLatch(1);
     private final ReadRequests reads;
     private final ReadRequestHandler handler;
 
@@ -420,6 +489,31 @@ public class TestReadIndex {
       final ExecutorService serverExecutor = server.getServerExecutor();
       doAnswer(invocation -> queries.add(invocation.getArgument(0))).when(serverExecutor).execute(any());
       handler = new ReadRequestHandler(server, properties);
+    }
+
+    StateMachineUpdater newUpdaterWithTrailingEntry(CompletableFuture<Message> write, boolean metadata)
+        throws IOException {
+      final RaftLog log = server.getState().getLog();
+      final LogEntryProto first = LogProtoUtils.toLogEntryProto(StateMachineLogEntryProto.getDefaultInstance(), 1, 1);
+      final LogEntryProto last = metadata ? LogProtoUtils.toLogEntryProto(1L, 1, 2)
+          : LogEntryProto.newBuilder().setTerm(1).setIndex(2)
+              .setConfigurationEntry(RaftConfigurationProto.getDefaultInstance()).build();
+      when(log.getLastCommittedIndex()).thenReturn(2L);
+      when(log.get(1)).thenReturn(first);
+      when(log.get(2)).thenReturn(last);
+      when(server.applyLogToStateMachine(first)).thenAnswer(invocation -> write.exceptionally(e -> null));
+      when(server.applyLogToStateMachine(last)).thenReturn(CompletableFuture.completedFuture(null));
+      when(server.getMemberId()).thenReturn(memberId);
+      when(server.getThreadGroup()).thenReturn(Thread.currentThread().getThreadGroup());
+      // The first snapshot check follows dispatch of both committed entries.
+      when(server.getSnapshotRequestHandler().shouldTriggerTakingSnapshot()).thenAnswer(invocation -> {
+        dispatched.countDown();
+        return false;
+      });
+      final RaftProperties properties = new RaftProperties();
+      RaftServerConfigKeys.Snapshot.setAutoTriggerEnabled(properties, false);
+      return new StateMachineUpdater(stateMachine, server, server.getState(), 0,
+          properties, reads.getAppliedIndexConsumer());
     }
 
     ReadIndexReplyProto successReply(long index) {

@@ -1675,9 +1675,7 @@ class RaftServerImpl implements RaftServer.Division,
         MemoizedSupplier.valueOf(() -> stateMachine.startTransaction(entry, getInfo().getCurrentRole())));
   }
 
-  CompletableFuture<Message> applyLogToStateMachine(LogEntryProto next) throws RaftLogIOException {
-    CompletableFuture<Message> messageFuture = null;
-
+  CompletableFuture<?> applyLogToStateMachine(LogEntryProto next) throws RaftLogIOException {
     switch (next.getLogEntryBodyCase()) {
     case CONFIGURATIONENTRY:
       // the reply should have already been set. only need to record
@@ -1702,11 +1700,11 @@ class RaftServerImpl implements RaftServer.Division,
         trx = stateMachine.applyTransactionSerial(trx);
 
         final CompletableFuture<Message> stateMachineFuture = stateMachine.applyTransaction(trx);
-        messageFuture = replyPendingRequest(invocationId, TermIndex.valueOf(next), stateMachineFuture);
+        replyPendingRequest(invocationId, TermIndex.valueOf(next), stateMachineFuture);
+        return stateMachineFuture.exceptionally(e -> null);
       } catch (Exception e) {
         throw new RaftLogIOException(e);
       }
-      break;
     case METADATAENTRY:
       break;
     default:
@@ -1716,7 +1714,7 @@ class RaftServerImpl implements RaftServer.Division,
     if (next.getLogEntryBodyCase() != LogEntryProto.LogEntryBodyCase.STATEMACHINELOGENTRY) {
       stateMachine.event().notifyTermIndexUpdated(next.getTerm(), next.getIndex());
     }
-    return messageFuture;
+    return CompletableFuture.completedFuture(null);
   }
 
   /**
