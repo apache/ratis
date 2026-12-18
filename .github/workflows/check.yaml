@@ -84,7 +84,7 @@ on:
 env:
   JAVA_VERSION: 25
   MAVEN_ARGS: --batch-mode --show-version
-  MAVEN_OPTS: -Daether.connector.http.connectionMaxTtl=25 -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.intervalMax=30000
+  MAVEN_OPTS: -Daether.transport.http.connectionMaxTtl=25 -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.intervalMax=30000 -Daether.transport.http.retryHandler.serviceUnavailable=502,503,504
   SCRIPT: ${{ inputs.script }}
   WITH_COVERAGE: ${{ github.event_name == 'push' }}
 

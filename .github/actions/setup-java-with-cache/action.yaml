@@ -102,12 +102,6 @@ runs:
       if: steps.restore-wrapper.outputs.stash-hit != 'true'
       shell: bash
       run: |
-        export MVNW_VERBOSE=true
-        for i in 1 2 3; do
-          ./mvnw --version && exit 0
-          sleep $(( 20 * i ))
-        done
-        # one more try
         ./mvnw --version
 
     - name: Save Maven Wrapper
