@@ -20,6 +20,9 @@ package org.apache.ratis.server.impl;
 import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.proto.RaftProtos;
+import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
+import org.apache.ratis.protocol.ClientId;
+import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftGroupMemberId;
 import org.apache.ratis.protocol.RaftPeer;
@@ -56,6 +59,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -233,6 +238,20 @@ public final class RaftServerTestUtil {
     final LeaderStateImpl leaderState = getLeaderState(server).orElseThrow(
         () -> new IllegalStateException(server + " is not the leader"));
     leaderState.getLogAppenders().forEach(leaderState::restart);
+  }
+
+  public static CompletableFuture<Message> readOnlyAsync(RaftServer.Division server, ClientId clientId,
+      ReadRequestTypeProto readRequestType, Message queryMessage, Executor executor) throws IOException {
+    return ((RaftServerImpl) server).readOnlyAsync(clientId, readRequestType, queryMessage, executor);
+  }
+
+  public static CompletableFuture<Long> readIndexAsync(RaftServer.Division server) throws IOException {
+    return readIndexAsync(server, ClientId.randomId(), ReadRequestTypeProto.getDefaultInstance());
+  }
+
+  public static CompletableFuture<Long> readIndexAsync(RaftServer.Division server, ClientId clientId,
+      ReadRequestTypeProto readRequestType) throws IOException {
+    return ((RaftServerImpl) server).readIndexAsync(clientId, readRequestType);
   }
 
   public static RaftServer.Division getDivision(RaftServer server, RaftGroupId groupId) {
