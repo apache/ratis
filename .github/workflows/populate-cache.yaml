@@ -31,7 +31,7 @@ concurrency:
 
 env:
   JAVA_VERSION: 25
-  MAVEN_OPTS: -Daether.connector.http.connectionMaxTtl=25 -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.intervalMax=30000
+  MAVEN_OPTS: -Daether.transport.http.connectionMaxTtl=25 -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.intervalMax=30000 -Daether.transport.http.retryHandler.serviceUnavailable=502,503,504
   MVNW_VERBOSE: true
 
 jobs:
