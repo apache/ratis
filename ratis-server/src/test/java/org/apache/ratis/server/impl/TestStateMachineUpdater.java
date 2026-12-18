@@ -70,7 +70,7 @@ public class TestStateMachineUpdater {
     final LogEntryProto entry = LogProtoUtils.toLogEntryProto(StateMachineLogEntryProto.getDefaultInstance(), 1, index);
     final CompletableFuture<Message> future = new CompletableFuture<>();
     Mockito.when(log.get(index)).thenReturn(entry);
-    Mockito.when(server.applyLogToStateMachine(entry)).thenReturn(future);
+    Mockito.when(server.applyLogToStateMachine(entry)).thenAnswer(invocation -> future.exceptionally(e -> null));
     return future;
   }
 
@@ -82,7 +82,8 @@ public class TestStateMachineUpdater {
     mockWrite(3).completeExceptionally(new IllegalArgumentException("Rejected write"));
     updater.start();
     try {
-      Mockito.verify(log, Mockito.timeout(5000)).get(3);
+      Mockito.verify(server.getSnapshotRequestHandler(), Mockito.timeout(5000).atLeastOnce())
+          .shouldTriggerTakingSnapshot();
       Assertions.assertEquals(0, applied.get());
     } finally {
       first.complete(Message.EMPTY);
@@ -100,6 +101,7 @@ public class TestStateMachineUpdater {
         : LogEntryProto.newBuilder().setTerm(1).setIndex(2)
             .setConfigurationEntry(RaftConfigurationProto.getDefaultInstance()).build();
     Mockito.when(log.get(2)).thenReturn(last);
+    Mockito.when(server.applyLogToStateMachine(last)).thenReturn(CompletableFuture.completedFuture(null));
     updater.start();
     try {
       // The updater checks for a snapshot after dispatching both entries.
@@ -139,7 +141,7 @@ public class TestStateMachineUpdater {
     });
     Mockito.when(server.applyLogToStateMachine(entry)).thenAnswer(invocation -> {
       stateMachine.notifyTermIndexUpdated(1, 1);
-      return null;
+      return CompletableFuture.completedFuture(null);
     });
 
     final LifeCycle lifeCycle = new LifeCycle("test-server");

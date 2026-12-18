@@ -501,8 +501,8 @@ public class TestReadIndex {
       when(log.getLastCommittedIndex()).thenReturn(2L);
       when(log.get(1)).thenReturn(first);
       when(log.get(2)).thenReturn(last);
-      when(server.applyLogToStateMachine(first)).thenReturn(write);
-      when(server.applyLogToStateMachine(last)).thenReturn(null);
+      when(server.applyLogToStateMachine(first)).thenAnswer(invocation -> write.exceptionally(e -> null));
+      when(server.applyLogToStateMachine(last)).thenReturn(CompletableFuture.completedFuture(null));
       when(server.getMemberId()).thenReturn(memberId);
       when(server.getThreadGroup()).thenReturn(Thread.currentThread().getThreadGroup());
       // The first snapshot check follows dispatch of both committed entries.

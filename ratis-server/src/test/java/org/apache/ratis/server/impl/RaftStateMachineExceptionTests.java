@@ -40,6 +40,7 @@ import org.slf4j.event.Level;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.fail;
@@ -124,6 +125,12 @@ public abstract class RaftStateMachineExceptionTests<CLUSTER extends MiniRaftClu
       RaftClientReply reply = rpc.sendRequest(r);
       Assertions.assertFalse(reply.isSuccess());
       Assertions.assertNotNull(reply.getStateMachineException());
+
+      // A rejected write must still release reads waiting for its log index.
+      final ReadRequests reads = RaftServerTestUtil.getState(cluster.getDivision(leaderId)).getReadRequests();
+      final long index = reply.getLogIndex();
+      Assertions.assertTrue(index > oldLastApplied);
+      Assertions.assertTrue(reads.waitToAdvance(index, () -> null).get(5, TimeUnit.SECONDS) >= index);
 
       // retry with the same callId
       for (int i = 0; i < 5; i++) {
