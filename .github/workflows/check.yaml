@@ -52,6 +52,18 @@ on:
         default: false
         required: false
 
+      ref:
+        type: string
+        description: "Git ref to check out (default: triggering revision)"
+        default: ''
+        required: false
+
+      robustness-seed:
+        type: string
+        description: "Optional workload seed for robustness checks"
+        default: ''
+        required: false
+
       runner:
         type: string
         description: "GitHub Actions runner to use"
@@ -98,6 +110,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref }}
 
       - name: Download source tarball
         if: ${{ inputs.needs-source-tarball }}
@@ -160,6 +173,13 @@ jobs:
           distribution: 'temurin'
           java-version: ${{ inputs.java-version }}
 
+      - name: Setup Go for robustness checker
+        if: ${{ inputs.script == 'robustness' }}
+        uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache-dependency-path: ratis-robustness/src/test/go/go.sum
+
       - name: Cache Maven Wrapper
         if: ${{ inputs.java-version }}
         uses: $/.github/actions/cache-maven-wrapper
@@ -169,7 +189,15 @@ jobs:
           $COMMAND
         env:
           COMMAND: dev-support/checks/${{ inputs.script }}.sh ${{ inputs.script-args }}
+          ROBUSTNESS_SEED: ${{ inputs.robustness-seed }}
           DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
+
+      - name: Verify robustness test execution
+        if: ${{ inputs.script == 'robustness' }}
+        # An older requested ref without this guard/test harness must fail clearly.
+        run: python3 ratis-robustness/src/test/python/verify_results.py --mode "$MODE"
+        env:
+          MODE: ${{ contains(inputs.script-args, '-Dratis.robustness.stress=true') && 'stress' || 'bounded' }}
 
       - name: Summary of failures
         if: ${{ failure() }}
@@ -184,6 +212,7 @@ jobs:
         with:
           name: ${{ (inputs.split && format('{0}-{1}', inputs.script, inputs.split)) || inputs.script }}
           path: target/${{ inputs.script }}
+          retention-days: ${{ inputs.script == 'robustness' && 7 || 0 }}
         continue-on-error: true
 
       # The following steps are hard-coded to be run only for 'build' check,

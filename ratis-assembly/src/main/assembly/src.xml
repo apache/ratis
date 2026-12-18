@@ -72,6 +72,17 @@
     </moduleSet>
   </moduleSets>
   <fileSets>
+    <!-- Include the optional robustness module even when its profile is disabled. -->
+    <fileSet>
+      <directory>${project.basedir}/../ratis-robustness</directory>
+      <outputDirectory>ratis-robustness</outputDirectory>
+      <fileMode>0644</fileMode>
+      <directoryMode>0755</directoryMode>
+      <excludes>
+        <exclude>target/</exclude>
+        <exclude>**/__pycache__/</exclude>
+      </excludes>
+    </fileSet>
     <!-- Include dev support tools -->
     <fileSet>
       <directory>${project.basedir}/../dev-support</directory>
