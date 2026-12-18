@@ -23,6 +23,7 @@ import org.apache.ratis.protocol.*;
 import org.apache.ratis.protocol.exceptions.AlreadyClosedException;
 import org.apache.ratis.protocol.exceptions.GroupMismatchException;
 import org.apache.ratis.protocol.exceptions.RaftException;
+import org.apache.ratis.protocol.exceptions.ResourceUnavailableException;
 import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
 import org.apache.ratis.proto.RaftProtos.RaftClientReplyProto;
 import org.apache.ratis.proto.RaftProtos.RaftClientRequestProto;
@@ -136,11 +137,14 @@ class GrpcClientProtocolService extends RaftClientProtocolServiceImplBase {
 
   private final OrderedStreamObservers orderedStreamObservers = new OrderedStreamObservers();
 
+  private final int slidingWindowElementLimit;
+
   GrpcClientProtocolService(Supplier<RaftPeerId> idSupplier, RaftClientAsynchronousProtocol protocol,
-      ExecutorService executor) {
+      ExecutorService executor, int slidingWindowElementLimit) {
     this.idSupplier = idSupplier;
     this.protocol = protocol;
     this.executor = executor;
+    this.slidingWindowElementLimit = slidingWindowElementLimit;
   }
 
   RaftPeerId getId() {
@@ -351,6 +355,16 @@ class GrpcClientProtocolService extends RaftClientProtocolServiceImplBase {
             + ": The group (" + requestGroupId + ") of " + r.getClientId()
             + " does not match the group (" + updated + ") of the " + JavaUtils.getClassSimpleName(getClass()));
         responseError(exception, () -> "processClientRequest (Group mismatched) for " + r);
+        return;
+      }
+
+      // a retry does not take a new slot in the window, so it must not be rejected
+      if (slidingWindowElementLimit > 0
+          && slidingWindow.getElementCount() >= slidingWindowElementLimit
+          && !slidingWindow.isRetry(pending)) {
+        final ResourceUnavailableException exception = new ResourceUnavailableException(
+            getName() + ": the sliding window is full (limit = " + slidingWindowElementLimit + "), rejecting " + r);
+        responseError(exception, () -> "processClientRequest (sliding window is full) for " + r);
         return;
       }
 

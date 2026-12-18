@@ -262,6 +262,26 @@ public interface GrpcConfigKeys {
       setInt(properties::setInt, ASYNC_REQUEST_THREAD_POOL_SIZE_KEY, port);
     }
 
+    /**
+     * The maximum number of requests, i.e. received but not yet replied, in the sliding window of an ordered stream.
+     * When a new request exceeds the limit, the stream is closed with a ResourceUnavailableException.
+     * A non-positive value means unlimited.
+     * <p>
+     * Each ordered client stream has its own window, so the limit is per stream but not per server.
+     * It does not apply to the unordered requests.
+     * It should not be smaller than the maximum number of outstanding requests of the clients;
+     * see raft.client.async.outstanding-requests.max.
+     */
+    String SLIDING_WINDOW_ELEMENT_LIMIT_KEY = PREFIX + ".sliding-window.element-limit";
+    int SLIDING_WINDOW_ELEMENT_LIMIT_DEFAULT = -1;
+    static int slidingWindowElementLimit(RaftProperties properties) {
+      return getInt(properties::getInt, SLIDING_WINDOW_ELEMENT_LIMIT_KEY,
+          SLIDING_WINDOW_ELEMENT_LIMIT_DEFAULT, getDefaultLog(), requireMin(-1));
+    }
+    static void setSlidingWindowElementLimit(RaftProperties properties, int limit) {
+      setInt(properties::setInt, SLIDING_WINDOW_ELEMENT_LIMIT_KEY, limit);
+    }
+
     String LEADER_OUTSTANDING_APPENDS_MAX_KEY = PREFIX + ".leader.outstanding.appends.max";
     int LEADER_OUTSTANDING_APPENDS_MAX_DEFAULT = 8;
     static int leaderOutstandingAppendsMax(RaftProperties properties) {

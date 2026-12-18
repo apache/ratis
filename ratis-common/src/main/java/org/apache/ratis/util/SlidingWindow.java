@@ -430,6 +430,8 @@ public interface SlidingWindow {
 
     private long nextToProcess = -1;
 
+    private long elementCount = 0;
+
     public Server(Object name, REQUEST end) {
       this.requests = new RequestMap<>(getName(getClass(), name));
       this.end = end;
@@ -456,7 +458,18 @@ public interface SlidingWindow {
         }
       }
 
+      this.elementCount += 1;
       processRequestsFromHead(processingMethod);
+    }
+
+    /** @return the number of requests in the window, i.e. received but not yet replied. */
+    public synchronized long getElementCount() {
+      return this.elementCount;
+    }
+
+    /** Is the given request a retry of a request which is already in the window? */
+    public synchronized boolean isRetry(REQUEST request) {
+      return requests.get(request.getSeqNum()) != null;
     }
 
     private void processRequestsFromHead(Consumer<REQUEST> processingMethod) {
@@ -490,6 +503,10 @@ public interface SlidingWindow {
         replyMethod.accept(r);
         if (r == end) {
           return;
+        }
+
+        if (this.elementCount > 0) {
+          this.elementCount -= 1;
         }
       }
     }
