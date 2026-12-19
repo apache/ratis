@@ -44,7 +44,7 @@ public class TestStaleReadDuringApply extends BaseTest {
 
     @Override
     public CompletableFuture<Message> applyTransaction(TransactionContext trx) {
-      // Publish the index before mutating the state, as a state machine may do for linearizable reads.
+      // Publish the index before updating the state.
       updateLastAppliedTermIndex(trx.getLogEntry().getTerm(), trx.getLogEntry().getIndex());
       writeIndex.complete(trx.getLogEntry().getIndex());
       final Message next = Message.valueOf(trx.getLogEntry().getStateMachineLogEntry().getLogData());
