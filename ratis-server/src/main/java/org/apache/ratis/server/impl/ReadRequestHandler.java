@@ -95,7 +95,10 @@ class ReadRequestHandler {
       return CompletableFuture.completedFuture(
           server.newExceptionReply(request, new StateMachineException(getMemberId(), e)));
     }
-    return processQueryFuture(stateMachine.queryStale(request.getMessage(), minIndex), request);
+    return state.getReadRequests().waitForStaleRead(minIndex, () -> getReadExceptionIfInstallingSnapshot("stale read"))
+        .thenComposeAsync(applied -> processQueryFuture(stateMachine.queryStale(request.getMessage(), minIndex),
+            request), server.getServerExecutor())
+        .exceptionally(e -> readException2Reply(request, e));
   }
 
   ReadException getReadException(String op, long installSnapshot, boolean started) {
