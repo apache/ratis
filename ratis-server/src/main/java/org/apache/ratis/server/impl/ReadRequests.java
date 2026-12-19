@@ -34,7 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 
-/** For supporting linearizable read. */
+/** Tracks the applied log index for reads that require a minimum index. */
 class ReadRequests {
   private static final Logger LOG = LoggerFactory.getLogger(ReadRequests.class);
 
@@ -50,15 +50,12 @@ class ReadRequests {
 
     private final TimeDuration readTimeout;
 
-    private final long failFastGap;
-
-    ReadIndexQueue(long lastAppliedIndex, TimeDuration readTimeout, long failFastGap) {
+    ReadIndexQueue(long lastAppliedIndex, TimeDuration readTimeout) {
       this.lastAppliedIndex = lastAppliedIndex;
       this.readTimeout = readTimeout;
-      this.failFastGap = failFastGap;
     }
 
-    CompletableFuture<Long> add(long readIndex, Supplier<ReadException> checkReadException) {
+    CompletableFuture<Long> add(long readIndex, long failFastGap, Supplier<ReadException> checkReadException) {
       final CompletableFuture<Long> returned;
       final boolean create;
       synchronized (this) {
@@ -135,10 +132,11 @@ class ReadRequests {
   }
 
   private final ReadIndexQueue readIndexQueue;
+  private final long failFastGap;
 
   ReadRequests(long appliedIndex, RaftProperties properties) {
-    this.readIndexQueue = new ReadIndexQueue(appliedIndex, RaftServerConfigKeys.Read.timeout(properties),
-        RaftServerConfigKeys.Read.ReadIndex.gap(properties));
+    this.readIndexQueue = new ReadIndexQueue(appliedIndex, RaftServerConfigKeys.Read.timeout(properties));
+    this.failFastGap = RaftServerConfigKeys.Read.ReadIndex.gap(properties);
   }
 
   LongConsumer getAppliedIndexConsumer() {
@@ -146,7 +144,11 @@ class ReadRequests {
   }
 
   CompletableFuture<Long> waitToAdvance(long readIndex, Supplier<ReadException> checkReadException) {
-    return readIndexQueue.add(readIndex, checkReadException);
+    return readIndexQueue.add(readIndex, failFastGap, checkReadException);
+  }
+
+  CompletableFuture<Long> waitForStaleRead(long minIndex, Supplier<ReadException> checkReadException) {
+    return readIndexQueue.add(minIndex, 0L, checkReadException);
   }
 
   void fail(Throwable cause) {

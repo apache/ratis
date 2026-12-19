@@ -159,8 +159,9 @@ Server-side configuration allows operators to choose between performance (leader
 consistency guarantees (linearizable reads) for their entire cluster.
 
 Stale reads with minimum index let you specify a minimum log index that the peer must have
-applied before serving the read. Call `sendStaleRead()`: if the peer hasn't caught up to your
-minimum index, it will throw a `StaleReadException`.
+applied before serving the read. If the peer has not committed the minimum index,
+`sendStaleRead()` fails with a `StaleReadException`. If the peer has committed it,
+the read waits for state machine application through that index.
 
 In summary:
 * **Leader reads** query the current leader's state machine directly without going through the Raft
