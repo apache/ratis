@@ -96,7 +96,8 @@ class ReadRequestHandler {
           server.newExceptionReply(request, new StateMachineException(getMemberId(), e)));
     }
     return state.getReadRequests().waitForStaleRead(minIndex, () -> getReadExceptionIfInstallingSnapshot("stale read"))
-        .thenCompose(applied -> processQueryFuture(stateMachine.queryStale(request.getMessage(), minIndex), request))
+        .thenComposeAsync(applied -> processQueryFuture(stateMachine.queryStale(request.getMessage(), minIndex),
+            request), server.getServerExecutor())
         .exceptionally(e -> readException2Reply(request, e));
   }
 
