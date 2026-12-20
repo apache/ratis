@@ -263,23 +263,30 @@ public interface GrpcConfigKeys {
     }
 
     /**
-     * The maximum number of requests, i.e. received but not yet replied, in the sliding window of an ordered stream.
-     * When a new request exceeds the limit, the stream is closed with a ResourceUnavailableException.
-     * A non-positive value means unlimited.
+     * The maximum number (0 means unlimited) of outstanding requests (received and not yet replied)
+     * in an ordered stream. The limit is per stream, not per server.
+     * When a new request exceeds the limit, the stream is closed with a
+     * {@link org.apache.ratis.protocol.exceptions.ResourceUnavailableException}.
+     * The client then has to resend all its outstanding requests in a new stream.
      * <p>
-     * Each ordered client stream has its own window, so the limit is per stream but not per server.
-     * It does not apply to the unordered requests.
-     * It should not be smaller than the maximum number of outstanding requests of the clients;
-     * see raft.client.async.outstanding-requests.max.
+     * The limit does not apply to the unordered requests.
+     * <p>
+     * This server-side limit S is closely related to
+     * {@link org.apache.ratis.client.RaftClientConfigKeys.Async#OUTSTANDING_REQUESTS_MAX_KEY} C,
+     * which is a client-side limit.
+     * Due to (1) and (2) below, this is a safety feature to protect the server from misconfigured clients.
+     * (1) When C > S, the limit is harmful to the client:
+     *     a busy client may exceed S, so that its stream is closed, possibly repeatedly.
+     * (2) When S >= C, the server limit can never be reached in that stream.
      */
-    String SLIDING_WINDOW_ELEMENT_LIMIT_KEY = PREFIX + ".sliding-window.element-limit";
-    int SLIDING_WINDOW_ELEMENT_LIMIT_DEFAULT = -1;
-    static int slidingWindowElementLimit(RaftProperties properties) {
-      return getInt(properties::getInt, SLIDING_WINDOW_ELEMENT_LIMIT_KEY,
-          SLIDING_WINDOW_ELEMENT_LIMIT_DEFAULT, getDefaultLog(), requireMin(-1));
+    String OUTSTANDING_REQUESTS_MAX_KEY = PREFIX + ".outstanding-requests.max";
+    int OUTSTANDING_REQUESTS_MAX_DEFAULT = 0;
+    static int outstandingRequestsMax(RaftProperties properties) {
+      return getInt(properties::getInt, OUTSTANDING_REQUESTS_MAX_KEY,
+          OUTSTANDING_REQUESTS_MAX_DEFAULT, getDefaultLog(), requireMin(0));
     }
-    static void setSlidingWindowElementLimit(RaftProperties properties, int limit) {
-      setInt(properties::setInt, SLIDING_WINDOW_ELEMENT_LIMIT_KEY, limit);
+    static void setOutstandingRequestsMax(RaftProperties properties, int max) {
+      setInt(properties::setInt, OUTSTANDING_REQUESTS_MAX_KEY, max);
     }
 
     String LEADER_OUTSTANDING_APPENDS_MAX_KEY = PREFIX + ".leader.outstanding.appends.max";

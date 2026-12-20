@@ -319,7 +319,7 @@ class GrpcClientProtocolService extends RaftClientProtocolServiceImplBase {
 
   private class OrderedRequestStreamObserver extends RequestStreamObserver {
     private final SlidingWindow.Server<PendingOrderedRequest, RaftClientReply> slidingWindow
-        = new SlidingWindow.Server<>(getName(), COMPLETED);
+        = new SlidingWindow.Server<>(getName(), COMPLETED, slidingWindowElementLimit);
     /** The {@link RaftGroupId} for this observer. */
     private final AtomicReference<RaftGroupId> groupId = new AtomicReference<>();
 
@@ -358,17 +358,12 @@ class GrpcClientProtocolService extends RaftClientProtocolServiceImplBase {
         return;
       }
 
-      // a retry does not take a new slot in the window, so it must not be rejected
-      if (slidingWindowElementLimit > 0
-          && slidingWindow.getElementCount() >= slidingWindowElementLimit
-          && !slidingWindow.isRetry(pending)) {
+      final boolean allowed = slidingWindow.receivedRequest(pending, this::processClientRequest);
+      if (!allowed) {
         final ResourceUnavailableException exception = new ResourceUnavailableException(
             getName() + ": the sliding window is full (limit = " + slidingWindowElementLimit + "), rejecting " + r);
         responseError(exception, () -> "processClientRequest (sliding window is full) for " + r);
-        return;
       }
-
-      slidingWindow.receivedRequest(pending, this::processClientRequest);
     }
 
     private void sendReply(PendingOrderedRequest ready) {

@@ -43,7 +43,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
-/** Test {@link GrpcConfigKeys.Server#SLIDING_WINDOW_ELEMENT_LIMIT_KEY} for the ordered streams. */
+/** Test {@link GrpcConfigKeys.Server#OUTSTANDING_REQUESTS_MAX_KEY} for the ordered streams. */
 public class TestGrpcClientProtocolServiceElementLimit extends BaseTest {
   private static final int ELEMENT_LIMIT = 5;
 
@@ -66,7 +66,7 @@ public class TestGrpcClientProtocolServiceElementLimit extends BaseTest {
     OrderedStream(RaftProperties properties) {
       // Use a direct executor so that everything runs in the test thread.
       final GrpcClientProtocolService service = new GrpcClientProtocolService(() -> serverId, this::submit,
-          MoreExecutors.newDirectExecutorService(), GrpcConfigKeys.Server.slidingWindowElementLimit(properties));
+          MoreExecutors.newDirectExecutorService(), GrpcConfigKeys.Server.outstandingRequestsMax(properties));
       this.requests = service.ordered(this);
     }
 
@@ -125,7 +125,7 @@ public class TestGrpcClientProtocolServiceElementLimit extends BaseTest {
 
   private static OrderedStream newStream() {
     final RaftProperties properties = new RaftProperties();
-    GrpcConfigKeys.Server.setSlidingWindowElementLimit(properties, ELEMENT_LIMIT);
+    GrpcConfigKeys.Server.setOutstandingRequestsMax(properties, ELEMENT_LIMIT);
     return new OrderedStream(properties);
   }
 

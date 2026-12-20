@@ -44,7 +44,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Test that a client recovers after its ordered stream is closed by the server
- * due to {@link GrpcConfigKeys.Server#SLIDING_WINDOW_ELEMENT_LIMIT_KEY}.
+ * due to {@link GrpcConfigKeys.Server#OUTSTANDING_REQUESTS_MAX_KEY}.
  */
 @Timeout(100)
 public class TestSlidingWindowElementLimitWithGrpc extends BaseTest
@@ -55,7 +55,7 @@ public class TestSlidingWindowElementLimitWithGrpc extends BaseTest
 
   {
     final RaftProperties p = setStateMachine(SimpleStateMachine4Testing.class);
-    GrpcConfigKeys.Server.setSlidingWindowElementLimit(p, ELEMENT_LIMIT);
+    GrpcConfigKeys.Server.setOutstandingRequestsMax(p, ELEMENT_LIMIT);
   }
 
   @Test

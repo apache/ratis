@@ -139,7 +139,7 @@ public final class GrpcServicesImpl
       this.clientPort = GrpcConfigKeys.Client.port(properties);
       this.serverHost = GrpcConfigKeys.Server.host(properties);
       this.serverPort = GrpcConfigKeys.Server.port(properties);
-      this.slidingWindowElementLimit = GrpcConfigKeys.Server.slidingWindowElementLimit(properties);
+      this.slidingWindowElementLimit = GrpcConfigKeys.Server.outstandingRequestsMax(properties);
       this.messageSizeMax = GrpcConfigKeys.messageSizeMax(properties, LOG::info);
       this.flowControlWindow = GrpcConfigKeys.flowControlWindow(properties, LOG::info);
       this.requestTimeoutDuration = RaftServerConfigKeys.Rpc.requestTimeout(properties);
