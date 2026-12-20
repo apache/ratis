@@ -272,6 +272,20 @@ public interface RaftServerConfigKeys {
       setBoolean(properties::setBoolean, LEADER_HEARTBEAT_CHECK_ENABLED_KEY, enabled);
     }
 
+    interface StaleRead {
+      String PREFIX = Read.PREFIX + ".stale-read";
+
+      String WAIT_FOR_APPLY_ENABLED_KEY = PREFIX + ".wait-for-apply.enabled";
+      boolean WAIT_FOR_APPLY_ENABLED_DEFAULT = true;
+      static boolean waitForApplyEnabled(RaftProperties properties) {
+        return getBoolean(properties::getBoolean, WAIT_FOR_APPLY_ENABLED_KEY,
+            WAIT_FOR_APPLY_ENABLED_DEFAULT, getDefaultLog());
+      }
+      static void setWaitForApplyEnabled(RaftProperties properties, boolean enabled) {
+        setBoolean(properties::setBoolean, WAIT_FOR_APPLY_ENABLED_KEY, enabled);
+      }
+    }
+
     interface ReadAfterWriteConsistent {
       String PREFIX = Read.PREFIX + ".read-after-write-consistent";
 

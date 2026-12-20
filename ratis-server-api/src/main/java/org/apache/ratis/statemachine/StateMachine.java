@@ -547,15 +547,15 @@ public interface StateMachine extends Closeable {
   CompletableFuture<Message> query(Message request);
 
   /**
-   * Query the state machine, provided minIndex &lt;= commit index.
+   * Query the state machine, provided appliedIndex >= minIndex.
    * The request must be read-only.
-   * Since the commit index of this server may lag behind the Raft service,
-   * the returned result may possibly be stale.
-   *
+   * Since the appliedIndex of this server may lag behind the Raft service,
+   * the returned result may be stale.
+   * <p>
    * When minIndex > {@link #getLastAppliedTermIndex()},
    * the state machine may choose to either
    * (1) return exceptionally, or
-   * (2) wait until minIndex &lt;= {@link #getLastAppliedTermIndex()} before running the query.
+   * (2) wait until {@link #getLastAppliedTermIndex()} >= minIndex before running the query.
    */
   CompletableFuture<Message> queryStale(Message request, long minIndex);
 
