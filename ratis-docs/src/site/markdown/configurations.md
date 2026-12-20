@@ -189,7 +189,7 @@ if it fails to receive any RPC responses from this peer within this specified ti
 
 | **Property**    | `raft.server.read.timeout`                          |
 |:----------------|:----------------------------------------------------|
-| **Description** | request timeout for linearizable read-only requests |
+| **Description** | timeout for linearizable reads and for stale reads waiting for their minimum index to be applied |
 | **Type**        | TimeDuration                                        |
 | **Default**     | 10s                                                 |
 
