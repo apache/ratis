@@ -20,6 +20,8 @@ package org.apache.ratis.grpc;
 import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.ReadOnlyRequestTests.CounterStateMachine;
 import org.apache.ratis.client.RaftClient;
+import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
+import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.server.RaftServer;
@@ -32,6 +34,7 @@ import java.util.concurrent.TimeUnit;
 import static org.apache.ratis.ReadOnlyRequestTests.INCREMENT;
 import static org.apache.ratis.ReadOnlyRequestTests.QUERY;
 import static org.apache.ratis.ReadOnlyRequestTests.assertReplyExact;
+import static org.apache.ratis.server.impl.RaftServerTestUtil.readOnlyAsync;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -61,7 +64,9 @@ public class TestLinearizableReadAppliedIndexWithGrpc
             "Applied index must include the completed write and may advance for later entries");
 
         if (local) {
-          assertEquals("1", leader.readOnlyAsync(QUERY).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+          assertEquals("1", readOnlyAsync(leader, ClientId.randomId(),
+              ReadRequestTypeProto.getDefaultInstance(), QUERY, null)
+              .get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
         } else {
           assertReplyExact(1, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
         }

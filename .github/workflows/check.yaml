@@ -82,8 +82,9 @@ on:
         required: false
 
 env:
+  JAVA_VERSION: 25
   MAVEN_ARGS: --batch-mode --show-version
-  MAVEN_OPTS: -Daether.connector.http.connectionMaxTtl=25 -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.intervalMax=30000
+  MAVEN_OPTS: -Daether.transport.http.connectionMaxTtl=25 -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.intervalMax=30000 -Daether.transport.http.retryHandler.serviceUnavailable=502,503,504
   SCRIPT: ${{ inputs.script }}
   WITH_COVERAGE: ${{ github.event_name == 'push' }}
 
@@ -110,27 +111,11 @@ jobs:
         run: |
           tar --strip-components 1 -xzvf ratis*-src.tar.gz
 
-      - name: Create cache for Maven dependencies
-        if: ${{ inputs.script == 'build' }}
-        uses: actions/cache@v6
+      - name: Setup java ${{ inputs.java-version }}
+        if: ${{ inputs.java-version }}
+        uses: $/.github/actions/setup-java-with-cache
         with:
-          path: |
-            ~/.m2/repository/*/*/*
-            !~/.m2/repository/org/apache/ratis
-          key: maven-repo-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            maven-repo-
-
-      - name: Restore cache for Maven dependencies
-        if: ${{ inputs.script != 'build' }}
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/.m2/repository/*/*/*
-            !~/.m2/repository/org/apache/ratis
-          key: maven-repo-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            maven-repo-
+          java-version: ${{ inputs.java-version }}
 
       - name: Download Maven repo
         id: download-maven-repo
@@ -152,13 +137,6 @@ jobs:
         run: |
           mkdir -p ratis-assembly/target
           tar xzvf ratis-*-bin.tar.gz -C ratis-assembly/target
-
-      - name: Setup java ${{ inputs.java-version }}
-        if: ${{ inputs.java-version }}
-        uses: actions/setup-java@v6
-        with:
-          distribution: 'temurin'
-          java-version: ${{ inputs.java-version }}
 
       - name: Execute tests
         run: |

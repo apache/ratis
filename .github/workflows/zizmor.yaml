@@ -19,13 +19,13 @@ on:
   push:
     branches-ignore:
       - 'dependabot/**'
-    tags:
-      - '**'
     paths:
+      - ".github/actions/**"
       - '.github/workflows/**'
       - '.github/zizmor.y*ml'
   pull_request:
     paths:
+      - ".github/actions/**"
       - '.github/workflows/**'
       - '.github/zizmor.y*ml'
 

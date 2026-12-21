@@ -42,7 +42,8 @@ on:
         default: false
         required: true
 env:
-  MAVEN_OPTS: -Daether.connector.http.connectionMaxTtl=25 -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.intervalMax=30000
+  JAVA_VERSION: 25
+  MAVEN_OPTS: -Daether.transport.http.connectionMaxTtl=25 -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.intervalMax=30000 -Daether.transport.http.retryHandler.serviceUnavailable=502,503,504
   TEST_CLASS: ${{ github.event.inputs.test-class }}
   TEST_METHOD: ${{ github.event.inputs.test-method }}
   ITERATIONS: ${{ github.event.inputs.iterations }}
@@ -102,19 +103,9 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ needs.prepare.outputs.ref }}
-      - name: Cache for maven dependencies
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.m2/repository
-            !~/.m2/repository/org/apache/ratis
-          key: maven-repo-${{ hashFiles('**/pom.xml') }}
-          restore-keys: |
-            maven-repo-
       - name: Setup java
-        uses: actions/setup-java@v6
+        uses: $/.github/actions/setup-java-with-cache
         with:
-          distribution: 'temurin'
           java-version: 8
       - name: Validate test spec
         run: if [[ -z "$TEST_SPEC" ]]; then exit 1; fi

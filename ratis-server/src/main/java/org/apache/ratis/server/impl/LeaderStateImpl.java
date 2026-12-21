@@ -39,6 +39,7 @@ import org.apache.ratis.protocol.exceptions.NotLeaderException;
 import org.apache.ratis.protocol.exceptions.NotReplicatedException;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.ReconfigurationTimeoutException;
+import org.apache.ratis.server.DivisionInfo.FollowerProgress;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.impl.ReadIndexHeartbeats.AppendEntriesListener;
@@ -234,9 +235,10 @@ class LeaderStateImpl implements LeaderState {
     private final List<FollowerInfo> current;
     private final List<FollowerInfo> old;
 
-    CurrentOldFollowerInfos(RaftConfigurationImpl conf, List<FollowerInfo> current, List<FollowerInfo> old) {
+    CurrentOldFollowerInfos(RaftConfigurationImpl conf,
+        List<FollowerInfo> current, List<FollowerInfo> old, RaftPeerId selfId) {
       // set null when the sizes are not the same so that it will update next time.
-      this.conf = isSameSize(current, conf.getConf()) && isSameSize(old, conf.getOldConf())? conf: null;
+      this.conf = isSameSize(current, conf.getConf(), selfId) && isSameSize(old, conf.getOldConf(), selfId)? conf: null;
       this.current = Collections.unmodifiableList(current);
       this.old = old == null? null: Collections.unmodifiableList(old);
     }
@@ -254,8 +256,12 @@ class LeaderStateImpl implements LeaderState {
     }
   }
 
-  static boolean isSameSize(List<FollowerInfo> infos, PeerConfiguration conf) {
-    return conf == null? infos == null: conf.size() == infos.size();
+  static boolean isSameSize(List<FollowerInfo> infos, PeerConfiguration conf, RaftPeerId selfId) {
+    if (conf == null) {
+      return infos == null;
+    }
+    final int expectedFollowerCount = conf.size() - (conf.contains(selfId) ? 1 : 0);
+    return infos.size() == expectedFollowerCount;
   }
 
   /** Use == to compare if the confs are the same object. */
@@ -264,12 +270,19 @@ class LeaderStateImpl implements LeaderState {
   }
 
   static class FollowerInfoMap {
+    private final RaftPeerId selfId;
     private final Map<RaftPeerId, FollowerInfo> map = new ConcurrentHashMap<>();
     @SuppressWarnings({"squid:S3077"}) // Suppress volatile for generic type
     private volatile CurrentOldFollowerInfos followerInfos;
 
-    void put(RaftPeerId id, FollowerInfo info) {
-      map.put(id, info);
+    public FollowerInfoMap(RaftPeerId selfId) {
+      this.selfId = selfId;
+    }
+
+    synchronized void put(RaftPeerId id, FollowerInfo info) {
+      if (map.put(id, info) != null) {
+        followerInfos = null;
+      }
     }
 
     CurrentOldFollowerInfos getFollowerInfos(RaftConfigurationImpl conf) {
@@ -284,7 +297,7 @@ class LeaderStateImpl implements LeaderState {
     synchronized CurrentOldFollowerInfos update(RaftConfigurationImpl conf) {
       if (!isSameConf(followerInfos, conf)) { // compare again synchronized
         followerInfos = new CurrentOldFollowerInfos(conf, getFollowerInfos(conf.getConf()),
-            Optional.ofNullable(conf.getOldConf()).map(this::getFollowerInfos).orElse(null));
+            Optional.ofNullable(conf.getOldConf()).map(this::getFollowerInfos).orElse(null), selfId);
       }
       return followerInfos;
     }
@@ -332,13 +345,16 @@ class LeaderStateImpl implements LeaderState {
   @SuppressWarnings({"squid:S3077"}) // Suppress volatile for generic type
   private volatile ConfigurationStagingState stagingState;
 
-  private final FollowerInfoMap followerInfoMap = new FollowerInfoMap();
+  private final FollowerInfoMap followerInfoMap;
 
   /**
    * The list of threads appending entries to followers.
    * The list is protected by the RaftServer's lock.
    */
   private final SenderList senders;
+  private final Map<RaftPeerId, FollowerProgress> followerProgresses = new ConcurrentHashMap<>();
+  private final Map<RaftPeerId, FollowerProgress> unmodifiableFollowerProgresses
+      = Collections.unmodifiableMap(followerProgresses);
   private final EventQueue eventQueue;
   private final EventProcessor processor;
   private final PendingRequests pendingRequests;
@@ -371,6 +387,7 @@ class LeaderStateImpl implements LeaderState {
   LeaderStateImpl(RaftServerImpl server) {
     this.name = ServerStringUtils.generateUnifiedName(server.getMemberId(), getClass());
     this.server = server;
+    this.followerInfoMap = new FollowerInfoMap(server.getId());
 
     final RaftProperties properties = server.getRaftServer().getProperties();
     stagingCatchupGap = RaftServerConfigKeys.stagingCatchupGap(properties);
@@ -697,6 +714,7 @@ class LeaderStateImpl implements LeaderState {
     final List<LogAppender> newAppenders = newPeers.stream().map(peer -> {
       final FollowerInfo f = new FollowerInfoImpl(server.getMemberId(), peer, this::getPeer, t, nextIndex, caughtUp);
       followerInfoMap.put(peer.getId(), f);
+      followerProgresses.put(peer.getId(), newFollowerProgress(f));
       synchronized (followerMetricsLock) {
         if (!isStopped.get()) {
           raftServerMetrics.addFollower(peer.getId());
@@ -716,6 +734,7 @@ class LeaderStateImpl implements LeaderState {
   private void stopAndRemoveSenders(Collection<LogAppender> toStop) {
     toStop.forEach(LogAppender::stopAsync);
     senders.removeAll(toStop);
+    toStop.forEach(s -> followerProgresses.remove(s.getFollowerId()));
   }
 
   boolean isRunning() {
@@ -1309,6 +1328,35 @@ class LeaderStateImpl implements LeaderState {
 
   long[] getFollowerMatchIndices() {
     return getLogAppenders().mapToLong(s -> s.getFollower().getMatchIndex()).toArray();
+  }
+
+  Map<RaftPeerId, FollowerProgress> getFollowerProgresses() {
+    return unmodifiableFollowerProgresses;
+  }
+
+  static FollowerProgress newFollowerProgress(FollowerInfo follower) {
+    return new FollowerProgress() {
+      @Override
+      public long getNextIndex() {
+        return follower.getNextIndex();
+      }
+
+      @Override
+      public long getMatchIndex() {
+        return follower.getMatchIndex();
+      }
+
+      @Override
+      public long getAppliedIndex() {
+        return follower.getAppliedIndex();
+      }
+
+      @Override
+      public String toString() {
+        return follower.getId() + ":next=" + getNextIndex() + ",match=" + getMatchIndex()
+            + ",applied=" + getAppliedIndex();
+      }
+    };
   }
 
   static Map<RaftPeerId, RaftPeer> newMap(Collection<RaftPeer> peers, String str) {

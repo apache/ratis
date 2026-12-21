@@ -31,7 +31,9 @@ import org.apache.ratis.metrics.impl.RatisMetricRegistryImpl;
 import org.apache.ratis.metrics.impl.DefaultTimekeeperImpl;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto.LogEntryBodyCase;
+import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.server.DivisionInfo.FollowerProgress;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.leader.LogAppender;
@@ -55,11 +57,13 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.SortedMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.apache.ratis.thirdparty.com.codahale.metrics.Gauge;
@@ -131,6 +135,11 @@ public abstract class LogAppenderTests<CLUSTER extends MiniRaftCluster>
   public void testUnlimitedElementBuffer() throws Exception {
     RaftServerConfigKeys.Log.Appender.setBufferElementLimit(getProperties(), 0);
     runWithNewCluster(3, this::runTest);
+  }
+
+  @Test
+  public void testFollowerProgresses() throws Exception {
+    runWithNewCluster(3, this::runTestFollowerProgresses);
   }
 
   @Test
@@ -384,5 +393,38 @@ public abstract class LogAppenderTests<CLUSTER extends MiniRaftCluster>
     Assertions.assertNotNull(appender.shouldInstallSnapshot(),
         "shouldInstallSnapshot should return non-null when followerNextIndex ("
             + targetNextIndex + ") and previous entry has been purged");
+  }
+
+  private void runTestFollowerProgresses(CLUSTER cluster) throws Exception {
+    final RaftServer.Division leader = waitForLeader(cluster);
+    long lastIndex = -1;
+    try (RaftClient client = cluster.createClient(leader.getId())) {
+      for (int i = 0; i < 10; i++) {
+        final RaftClientReply reply = client.io().send(new SimpleMessage("m" + i));
+        RaftTestUtil.assertSuccessReply(reply);
+        lastIndex = reply.getLogIndex();
+      }
+    }
+
+    final long expected = lastIndex;
+    final Set<RaftPeerId> followerIds = cluster.getFollowers().stream()
+        .map(RaftServer.Division::getId)
+        .collect(Collectors.toSet());
+    JavaUtils.attempt(() -> {
+      final Map<RaftPeerId, FollowerProgress> progresses = leader.getInfo().getFollowerProgresses();
+      assertNotNull(progresses);
+      assertEquals(followerIds, progresses.keySet());
+      progresses.forEach((id, progress) -> {
+        assertTrue(progress.getMatchIndex() >= expected, () -> id + ": " + progress);
+        assertTrue(progress.getNextIndex() > expected, () -> id + ": " + progress);
+        assertTrue(progress.getAppliedIndex() >= expected, () -> id + ": " + progress);
+      });
+    }, 100, HUNDRED_MILLIS, "check follower progresses", LOG);
+
+    Assertions.assertThrows(UnsupportedOperationException.class,
+        () -> leader.getInfo().getFollowerProgresses().clear());
+    for (RaftServer.Division follower : cluster.getFollowers()) {
+      Assertions.assertNull(follower.getInfo().getFollowerProgresses());
+    }
   }
 }

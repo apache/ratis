@@ -20,6 +20,8 @@ package org.apache.ratis.grpc;
 import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.ReadOnlyRequestTests.CounterStateMachine;
 import org.apache.ratis.client.RaftClient;
+import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
+import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.RaftPeerId;
@@ -43,6 +45,7 @@ import java.util.concurrent.TimeUnit;
 import static org.apache.ratis.ReadOnlyRequestTests.INCREMENT;
 import static org.apache.ratis.ReadOnlyRequestTests.QUERY;
 import static org.apache.ratis.ReadOnlyRequestTests.assertReplyExact;
+import static org.apache.ratis.server.impl.RaftServerTestUtil.readOnlyAsync;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -77,7 +80,8 @@ public class TestLinearizableReadRepliedIndexWithGrpc
           assertFalse(write.isDone(), "Write reply must remain held while the leader exposes its applied state");
 
           if (local) {
-            assertEquals("1", leader.readOnlyAsync(QUERY).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+            assertEquals("1", readOnlyAsync(leader, ClientId.randomId(), ReadRequestTypeProto.getDefaultInstance(),
+                QUERY, null).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
           } else {
             assertReplyExact(1, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
           }
@@ -114,7 +118,8 @@ public class TestLinearizableReadRepliedIndexWithGrpc
               .get(10, TimeUnit.SECONDS));
           stateMachine.queryGate = queryGate;
           try {
-            final CompletableFuture<Message> read = local ? nextLeader.readOnlyAsync(QUERY)
+            final CompletableFuture<Message> read = local ? readOnlyAsync(nextLeader, ClientId.randomId(),
+                ReadRequestTypeProto.getDefaultInstance(), QUERY, null)
                 : nextLeaderReader.async().sendReadOnly(QUERY, nextLeader.getId()).thenApply(reply -> {
                   assertTrue(reply.isSuccess());
                   return reply.getMessage();
