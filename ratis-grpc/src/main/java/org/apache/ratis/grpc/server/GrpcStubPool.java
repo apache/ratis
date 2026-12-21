@@ -44,8 +44,9 @@ import java.util.function.Function;
 final class GrpcStubPool<S extends AbstractStub<S>> {
   public static final Logger LOG = LoggerFactory.getLogger(GrpcStubPool.class);
 
-  static ManagedChannel buildManagedChannel(String address, SslContext sslContext, EventLoopGroup eventLoopGroup) {
-    NettyChannelBuilder channelBuilder = NettyChannelBuilder.forTarget(address)
+  static ManagedChannel buildManagedChannel(String address, boolean proxyEnabled, SslContext sslContext,
+      EventLoopGroup eventLoopGroup) {
+    final NettyChannelBuilder channelBuilder = GrpcUtil.newNettyChannelBuilder(address, proxyEnabled)
         .keepAliveTime(10, TimeUnit.MINUTES)
         .keepAliveWithoutCalls(false)
         .idleTimeout(30, TimeUnit.MINUTES)
@@ -72,9 +73,11 @@ final class GrpcStubPool<S extends AbstractStub<S>> {
     private final TimeDuration shutdownGracefulTimeout;
     private final TimeDuration shutdownForcefulTimeout;
 
-    Stub(String address, SslContext sslContext, Function<ManagedChannel, S> stubFactory, int maxInflight,
+    @SuppressWarnings("checkstyle:ParameterNumber")
+    Stub(String address, boolean proxyEnabled, SslContext sslContext, Function<ManagedChannel, S> stubFactory,
+        int maxInflight,
         EventLoopGroup eventLoopGroup, TimeDuration shutdownGracefulTimeout, TimeDuration shutdownForcefulTimeout) {
-      this.ch = buildManagedChannel(address, sslContext, eventLoopGroup);
+      this.ch = buildManagedChannel(address, proxyEnabled, sslContext, eventLoopGroup);
       this.stub = stubFactory.apply(ch);
       this.permits = new Semaphore(maxInflight);
       this.shutdownGracefulTimeout = shutdownGracefulTimeout;
@@ -97,13 +100,15 @@ final class GrpcStubPool<S extends AbstractStub<S>> {
   private final List<MemoizedSupplier<Stub<S>>> pool;
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  GrpcStubPool(int connections, String address, SslContext sslContext, Function<ManagedChannel, S> stubFactory,
+  GrpcStubPool(int connections, String address, boolean proxyEnabled, SslContext sslContext,
+               Function<ManagedChannel, S> stubFactory,
                int maxInflightPerConn, EventLoopGroup eventLoopGroup,
                TimeDuration shutdownGracefulTimeout, TimeDuration shutdownForcefulTimeout) {
     Preconditions.assertTrue(connections > 1, "connections must be > 1");
     final List<MemoizedSupplier<Stub<S>>> tmpPool = new ArrayList<>(connections);
     for (int i = 0; i < connections; i++) {
-      tmpPool.add(MemoizedSupplier.valueOf(() -> new Stub<>(address, sslContext, stubFactory, maxInflightPerConn,
+      tmpPool.add(MemoizedSupplier.valueOf(() -> new Stub<>(address, proxyEnabled, sslContext, stubFactory,
+          maxInflightPerConn,
           eventLoopGroup, shutdownGracefulTimeout, shutdownForcefulTimeout)));
     }
     this.pool = Collections.unmodifiableList(tmpPool);
