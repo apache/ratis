@@ -66,7 +66,6 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.StreamSupport;
 
 import static org.apache.ratis.RaftTestUtil.waitForLeader;
@@ -226,40 +225,30 @@ public abstract class RaftAsyncTests<CLUSTER extends MiniRaftCluster> extends Ba
           .map(SimpleStateMachine4Testing::get)
           .forEach(SimpleStateMachine4Testing::blockStartTransaction);
 
-      //Send numMessages which are blocked and do not release the client semaphore permits
-      AtomicInteger blockedRequestsCount = new AtomicInteger();
-      for (int i = 0; i < numMessages; i++) {
-        blockedRequestsCount.getAndIncrement();
-        futures[i] = client.async().send(messages[i]);
-        blockedRequestsCount.decrementAndGet();
+      try {
+        //Send numMessages which are blocked and do not release the client semaphore permits
+        for (int i = 0; i < numMessages; i++) {
+          futures[i] = client.async().send(messages[i]);
+        }
+        RaftClientTestUtil.assertAsyncRequestSemaphore(client, 0, 0);
+
+        futures[numMessages] = CompletableFuture.supplyAsync(
+            () -> client.async().send(new SimpleMessage("n1"))
+        ).thenCompose(f -> f);
+        JavaUtils.attempt(() -> RaftClientTestUtil.assertAsyncRequestSemaphore(client, 0, 1),
+            50, HUNDRED_MILLIS, "wait for the last request to be queued", null);
+      } finally {
+        //Unset the blockTransaction flag so that semaphore permits can be released
+        StreamSupport.stream(cluster.getServers().spliterator(), false)
+            .map(cluster::getDivision)
+            .map(SimpleStateMachine4Testing::get)
+            .forEach(SimpleStateMachine4Testing::unblockStartTransaction);
       }
-      Assertions.assertEquals(0, blockedRequestsCount.get());
-
-      futures[numMessages] = CompletableFuture.supplyAsync(() -> {
-        blockedRequestsCount.incrementAndGet();
-        client.async().send(new SimpleMessage("n1"));
-        blockedRequestsCount.decrementAndGet();
-        return null;
-      });
-
-      //Allow the last msg to be sent
-      while (blockedRequestsCount.get() != 1) {
-        Thread.sleep(1000);
-      }
-      Assertions.assertEquals(1, blockedRequestsCount.get());
-      //Since all semaphore permits are acquired the last message sent is in queue
-      RaftClientTestUtil.assertAsyncRequestSemaphore(client, 0, 1);
-
-      //Unset the blockTransaction flag so that semaphore permits can be released
-      StreamSupport.stream(cluster.getServers().spliterator(), false)
-          .map(cluster::getDivision)
-          .map(SimpleStateMachine4Testing::get)
-          .forEach(SimpleStateMachine4Testing::unblockStartTransaction);
 
       for (int i = 0; i <= numMessages; i++) {
         futures[i].join();
       }
-      Assertions.assertEquals(0, blockedRequestsCount.get());
+      RaftClientTestUtil.assertAsyncRequestSemaphore(client, numMessages, 0);
     }
   }
 
