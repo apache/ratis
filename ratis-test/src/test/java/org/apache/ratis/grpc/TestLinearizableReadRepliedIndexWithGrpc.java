@@ -20,12 +20,15 @@ package org.apache.ratis.grpc;
 import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.ReadOnlyRequestTests.CounterStateMachine;
 import org.apache.ratis.client.RaftClient;
+import org.apache.ratis.grpc.server.GrpcServicesImpl;
+import org.apache.ratis.proto.RaftProtos.ReadIndexRequestProto;
 import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
 import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.server.RaftServer;
+import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.impl.MiniRaftCluster;
 import org.apache.ratis.server.impl.ReplyFlusher;
@@ -41,6 +44,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.ratis.ReadOnlyRequestTests.INCREMENT;
 import static org.apache.ratis.ReadOnlyRequestTests.QUERY;
@@ -56,6 +60,42 @@ public class TestLinearizableReadRepliedIndexWithGrpc
   @Override
   public Type readIndexType() {
     return Type.REPLIED_INDEX;
+  }
+
+  @Test
+  public void testNormalReadsUseOneReadIndexRpc() throws Exception {
+    RaftServerConfigKeys.Log.setLogMetadataEnabled(getProperties(), false);
+    runWithNewCluster(cluster -> {
+      final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
+      final RaftPeerId follower = cluster.getFollowers().get(0).getId();
+      try (RaftClient writer = cluster.createClient(leader.getId());
+           RaftClient leaderReader = cluster.createClient(leader.getId());
+           RaftClient followerReader = cluster.createClient(follower)) {
+        assertReplyExact(0, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
+        assertReplyExact(0, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+        final AtomicInteger requests = new AtomicInteger();
+        CodeInjectionForTesting.put(GrpcServicesImpl.GRPC_SEND_SERVER_REQUEST, (local, remote, args) -> {
+          if (args.length > 0 && args[0] instanceof ReadIndexRequestProto) {
+            requests.incrementAndGet();
+          }
+          return false;
+        });
+        try {
+          for (int i = 1; i <= 10; i++) {
+            assertReplyExact(i, writer.async().send(INCREMENT).get(10, TimeUnit.SECONDS));
+            assertReplyExact(i, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
+            assertEquals(Integer.toString(i), readOnlyAsync(leader, ClientId.randomId(),
+                ReadRequestTypeProto.getDefaultInstance(), QUERY, null)
+                .get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+            assertReplyExact(i, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+            assertEquals(i, requests.get(), "Only the initial ReadIndex RPC is needed for each follower read");
+          }
+        } finally {
+          CodeInjectionForTesting.put(GrpcServicesImpl.GRPC_SEND_SERVER_REQUEST,
+              MiniRaftClusterWithGrpc.SEND_SERVER_REQUEST_INJECTION);
+        }
+      }
+    });
   }
 
   @ParameterizedTest
@@ -181,6 +221,7 @@ public class TestLinearizableReadRepliedIndexWithGrpc
       assertReplyExact(0, f1Client.async().sendReadOnly(QUERY, f1).get());
 
       CodeInjectionForTesting.put(ReplyFlusher.FLUSH, blockingReplyFlusher);
+      blockingReplyFlusher.entered.get(10, TimeUnit.SECONDS);
 
       final int n = 10;
       final List<Reply> writeReplies = new ArrayList<>(n);
@@ -221,6 +262,9 @@ public class TestLinearizableReadRepliedIndexWithGrpc
         //write reply should get the exact count at the write time
         writeReplies.get(i).assertExact();
       }
+    } finally {
+      blockingReplyFlusher.complete();
+      CodeInjectionForTesting.remove(ReplyFlusher.FLUSH);
     }
   }
 

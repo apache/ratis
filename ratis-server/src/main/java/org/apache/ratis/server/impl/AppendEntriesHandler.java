@@ -204,6 +204,7 @@ class AppendEntriesHandler {
             getMemberId(), toAppendEntriesReplyString(reply), leaderTerm, replyTerm);
         return reply;
       }
+      server.getReadRequestHandler().updateLeaderCommit(leaderId, leaderTerm, commitIndex);
       final boolean updated = state.updateCommitIndex(commitIndex, currentTerm, false);
       if (updated) {
         server.updateCommitInfoCache();

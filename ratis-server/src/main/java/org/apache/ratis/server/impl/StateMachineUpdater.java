@@ -372,7 +372,7 @@ class StateMachineUpdater implements Runnable {
     this.isRemoving = true;
   }
 
-  private long getLastAppliedIndex() {
+  long getLastAppliedIndex() {
     return completedApplyIndex.get();
   }
 

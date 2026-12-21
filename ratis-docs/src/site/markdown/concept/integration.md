@@ -70,13 +70,21 @@ With linearizable `APPLIED_INDEX` or `REPLIED_INDEX` reads, startup ignores the 
 in log metadata. Entries after the recovered snapshot are applied once commitment is established through
 Raft. This gives up metadata-based recovery without a leader in these modes; `COMMIT_INDEX` and
 non-linearizable reads retain their existing recovery behavior. Configure the same read option and
-ReadIndex type on all peers. This only addresses metadata recovery, not `REPLIED_INDEX` reads observing
-newer state through snapshot installation.
+ReadIndex type on all peers.
+
+With `REPLIED_INDEX`, installing a snapshot can advance a follower beyond the commit index advertised
+by the leader. If the follower's applied index is still ahead when a query completes, the follower
+returns `ReadException`. The blocking client may retry the same peer according to its retry policy.
+To retry on another peer, the application must select it explicitly.
+
+The experimental `readIndexAsync()` API only establishes a barrier before an application-owned query.
+It cannot publish the state observed by that later query. With `REPLIED_INDEX`, use the Ratis query
+wrapper for the query-completion checks.
 
 When supporting `queryStale(request, minIndex)`, a successful query must read state applied through `minIndex`.
-Updating the index first is not sufficient: a query could see the new index before the state has changed.
-Use the same lock for index updates, state changes, and queries, or equivalent synchronization.
-For asynchronous application, protect the actual state changes, not just the method that schedules them.
+Ratis waits for application futures through `minIndex` before calling this method. Direct callers must
+provide the same ordering. State machine implementations remain responsible for safe concurrent access
+to their state.
 
 #### Client API Patterns
 

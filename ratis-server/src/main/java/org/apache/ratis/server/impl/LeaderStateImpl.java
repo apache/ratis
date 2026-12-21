@@ -428,7 +428,8 @@ class LeaderStateImpl implements LeaderState {
     switch (readIndexType) {
     case REPLIED_INDEX:
       this.replyFlusher = new ReplyFlusher(server.getId(), state.getLastAppliedIndex(),
-          RaftServerConfigKeys.Read.ReadIndex.repliedIndexBatchInterval(properties));
+          RaftServerConfigKeys.Read.ReadIndex.repliedIndexBatchInterval(properties),
+          state.getStateMachineUpdater()::getLastAppliedIndex);
       supplier = replyFlusher::getRepliedIndex;
       break;
     case APPLIED_INDEX:

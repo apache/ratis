@@ -28,7 +28,7 @@ public class TestReplyFlusher {
   @Test
   public void testAdvanceRepliedIndexBeforeCompletingReplies() throws Exception {
     final ReplyFlusher flusher = new ReplyFlusher(getClass().getSimpleName(), 0,
-        TimeDuration.valueOf(10, TimeUnit.MILLISECONDS));
+        TimeDuration.valueOf(10, TimeUnit.MILLISECONDS), () -> 0);
     final CompletableFuture<Long> repliedIndexWhenCompleted = new CompletableFuture<>();
 
     flusher.hold(7, () -> repliedIndexWhenCompleted.complete(flusher.getRepliedIndex()));

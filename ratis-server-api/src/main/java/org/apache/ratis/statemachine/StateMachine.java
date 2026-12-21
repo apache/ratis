@@ -631,9 +631,9 @@ public interface StateMachine extends Closeable {
    * state machine could possibly be different from the log commit order.
    *
    * Update the applied term-index before making the corresponding state changes visible to queries.
-   * When supporting {@link #queryStale(Message, long)}, coordinate the index update and state changes with queries,
-   * for example by using the same lock. For asynchronous application, this must cover the actual state changes,
-   * not just scheduling the work.
+   * Ratis waits for application futures through the requested minimum index before calling
+   * {@link #queryStale(Message, long)}. Direct callers must provide the same ordering themselves.
+   * The implementation remains responsible for safe concurrent access to its state.
    *
    * The implementation must be deterministic so that the raft log can be replayed in any raft peers.
    * Note that, if there are three or more servers,

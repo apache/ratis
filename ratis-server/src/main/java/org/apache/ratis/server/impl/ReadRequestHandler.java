@@ -35,6 +35,7 @@ import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.StaleReadException;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.server.RaftServerConfigKeys;
+import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.leader.LogAppender;
 import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.statemachine.StateMachine;
@@ -60,6 +61,8 @@ class ReadRequestHandler {
   private final ServerState state;
   private final StateMachine stateMachine;
   private final RaftServerConfigKeys.Read.Option readOption;
+  private final boolean useRepliedIndex;
+  private volatile long leaderCommit = RaftLog.INVALID_LOG_INDEX;
 
   private final CompletableFuture<RaftClientReply> dummySuccessReply;
 
@@ -68,6 +71,8 @@ class ReadRequestHandler {
     this.state = server.getState();
     this.stateMachine = server.getStateMachine();
     this.readOption = RaftServerConfigKeys.Read.option(properties);
+    this.useRepliedIndex = readOption == RaftServerConfigKeys.Read.Option.LINEARIZABLE
+        && RaftServerConfigKeys.Read.ReadIndex.type(properties) == Type.REPLIED_INDEX;
 
     this.dummySuccessReply = CompletableFuture.completedFuture(RaftClientReply.newBuilder()
         .setClientId(ClientId.emptyClientId())
@@ -79,6 +84,40 @@ class ReadRequestHandler {
 
   RaftGroupMemberId getMemberId() {
     return state.getMemberId();
+  }
+
+  synchronized void resetLeaderCommit() {
+    leaderCommit = RaftLog.INVALID_LOG_INDEX;
+  }
+
+  void updateLeaderCommit(RaftPeerId id, long term, long index) {
+    // Snapshot installation may already have raised the local commit index above this advertisement.
+    if (!useRepliedIndex || index <= leaderCommit) {
+      return;
+    }
+    synchronized (this) {
+      // An asynchronous append may finish after the leader changed.
+      if (term == state.getCurrentTerm() && id.equals(state.getLeaderId())) {
+        leaderCommit = Math.max(leaderCommit, index);
+      }
+    }
+  }
+
+  private void onReadCompleted() {
+    if (!useRepliedIndex) {
+      return;
+    }
+    final LeaderStateImpl leader = server.getRole().getLeaderState().orElse(null);
+    if (leader != null) {
+      leader.onReadCompleted();
+      return;
+    }
+    final long appliedIndex = state.getLastAppliedIndex();
+    final long advertised = leaderCommit;
+    if (appliedIndex > advertised) {
+      throw new CompletionException(new ReadException(getMemberId() + ": applied index " + appliedIndex
+          + " exceeds the leader's advertised commit index " + advertised));
+    }
   }
 
   CompletableFuture<RaftClientReply> staleReadAsync(RaftClientRequest request) {
@@ -168,9 +207,8 @@ class ReadRequestHandler {
     return read.thenComposeAsync(ignored -> stateMachine.query(queryMessage),
         executor != null ? executor : server.getServerExecutor())
         .thenApply(message -> {
-          if (!readRequestType.getPreferNonLinearizable()
-              && readOption == RaftServerConfigKeys.Read.Option.LINEARIZABLE) {
-            server.getRole().getLeaderState().ifPresent(LeaderStateImpl::onReadCompleted);
+          if (!readRequestType.getPreferNonLinearizable()) {
+            onReadCompleted();
           }
           return message;
         });
@@ -211,7 +249,7 @@ class ReadRequestHandler {
               ? CompletableFuture.completedFuture(server.newSuccessReply(request)) : queryStateMachine(request))
           .thenApply(reply -> {
             if (reply.isSuccess()) {
-              server.getRole().getLeaderState().ifPresent(LeaderStateImpl::onReadCompleted);
+              onReadCompleted();
             }
             return reply;
           })

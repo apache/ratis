@@ -291,6 +291,7 @@ class ServerState {
   void setLeader(RaftPeerId newLeaderId, Object op) {
     final RaftPeerId oldLeaderId = leaderId.getAndSet(newLeaderId);
     if (!Objects.equals(oldLeaderId, newLeaderId)) {
+      server.getReadRequestHandler().resetLeaderCommit();
       final String suffix;
       if (newLeaderId == null) {
         // reset the time stamp when a null leader is assigned
