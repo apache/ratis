@@ -29,6 +29,7 @@ import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.metrics.MetricRegistries;
 import org.apache.ratis.metrics.impl.RatisMetricRegistryImpl;
 import org.apache.ratis.metrics.impl.DefaultTimekeeperImpl;
+import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto.AppendResult;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto.LogEntryBodyCase;
 import org.apache.ratis.protocol.RaftClientReply;
@@ -49,6 +50,7 @@ import org.apache.ratis.util.Slf4jUtils;
 import org.apache.ratis.util.SizeInBytes;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.Arguments;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -83,6 +85,20 @@ public abstract class LogAppenderTests<CLUSTER extends MiniRaftCluster>
     final SizeInBytes n = SizeInBytes.valueOf("8KB");
     RaftServerConfigKeys.Log.setSegmentSizeMax(prop, n);
     RaftServerConfigKeys.Log.Appender.setBufferByteLimit(prop, n);
+  }
+
+  public static Stream<Arguments> leaseAcknowledgements() {
+    // Append result, request leader term, reply term, whether the reply acknowledges leadership.
+    return Stream.of(
+        Arguments.of(AppendResult.SUCCESS, 2L, 1L, false),
+        Arguments.of(AppendResult.SUCCESS, 2L, 2L, true),
+        Arguments.of(AppendResult.SUCCESS, 2L, 3L, false),
+        Arguments.of(AppendResult.INCONSISTENCY, 2L, 1L, false),
+        Arguments.of(AppendResult.INCONSISTENCY, 2L, 2L, true),
+        Arguments.of(AppendResult.INCONSISTENCY, 2L, 3L, false),
+        Arguments.of(AppendResult.NOT_LEADER, 2L, 1L, false),
+        Arguments.of(AppendResult.NOT_LEADER, 2L, 2L, false),
+        Arguments.of(AppendResult.NOT_LEADER, 2L, 3L, false));
   }
 
   static SimpleMessage[] generateMsgs(int num) {

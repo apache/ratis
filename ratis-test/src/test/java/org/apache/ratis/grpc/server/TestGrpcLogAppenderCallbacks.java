@@ -50,8 +50,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 
@@ -130,24 +130,26 @@ public class TestGrpcLogAppenderCallbacks {
   }
 
   private void addPending(long callId) {
+    addPending(request(callId));
+  }
+
+  private GrpcLogAppender.AppendEntriesRequest addPending(AppendEntriesRequestProto proto) {
     final GrpcLogAppender.AppendEntriesRequest request =
-        new GrpcLogAppender.AppendEntriesRequest(request(callId), destination, metrics);
+        new GrpcLogAppender.AppendEntriesRequest(proto, destination, metrics);
     request.startRequestTimer();
     pending.put(request);
+    return request;
   }
 
   @ParameterizedTest
-  @CsvSource({"SUCCESS,1,false", "SUCCESS,2,true", "SUCCESS,3,false",
-      "INCONSISTENCY,1,false", "INCONSISTENCY,2,true", "INCONSISTENCY,3,false",
-      "NOT_LEADER,1,false", "NOT_LEADER,2,false", "NOT_LEADER,3,false"})
-  public void testLeaseAcknowledgementRequiresCurrentTerm(AppendResult result, long term, boolean acknowledged) {
-    final GrpcLogAppender.AppendEntriesRequest request = new GrpcLogAppender.AppendEntriesRequest(
-        request(1).toBuilder().setLeaderTerm(2).build(), destination, metrics);
-    request.startRequestTimer();
-    pending.put(request);
+  @MethodSource("org.apache.ratis.LogAppenderTests#leaseAcknowledgements")
+  public void testLeaseAcknowledgementRequiresCurrentTerm(AppendResult result, long leaderTerm, long replyTerm,
+      boolean acknowledged) {
+    final AppendEntriesRequestProto proto = request(1).toBuilder().setLeaderTerm(leaderTerm).build();
+    final GrpcLogAppender.AppendEntriesRequest request = addPending(proto);
     clearInvocations(follower);
-    responses.onNext(AppendEntriesReplyProto.newBuilder().setResult(result).setTerm(term)
-        .setServerReply(RaftRpcReplyProto.newBuilder().setCallId(1)).build());
+    responses.onNext(AppendEntriesReplyProto.newBuilder().setResult(result).setTerm(replyTerm)
+        .setServerReply(RaftRpcReplyProto.newBuilder().setCallId(request.getCallId())).build());
     verify(follower).updateLastRpcResponseTime();
     if (acknowledged) {
       verify(follower).updateLastRespondedAppendEntriesSendTime(request.getSendTime());

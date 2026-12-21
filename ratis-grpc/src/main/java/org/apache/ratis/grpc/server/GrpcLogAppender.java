@@ -541,8 +541,7 @@ public class GrpcLogAppender extends LogAppenderBase {
       notifyAppendEntriesListener(l -> l.onReply(reply));
       if (request != null) {
         request.stopRequestTimer(); // Update completion time
-        if (reply.getTerm() == request.leaderTerm
-            && (reply.getResult() == AppendResult.SUCCESS || reply.getResult() == AppendResult.INCONSISTENCY)) {
+        if (isLeaderAcknowledged(request.leaderTerm, reply)) {
           getFollower().updateLastRespondedAppendEntriesSendTime(request.getSendTime());
         }
       }

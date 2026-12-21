@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -53,21 +53,20 @@ class TestLogAppenderDefault {
   private static final RaftPeerId FOLLOWER_ID = RaftPeerId.valueOf("follower");
 
   @ParameterizedTest
-  @CsvSource({"SUCCESS,1,false", "SUCCESS,2,true", "SUCCESS,3,false",
-      "INCONSISTENCY,1,false", "INCONSISTENCY,2,true", "INCONSISTENCY,3,false",
-      "NOT_LEADER,1,false", "NOT_LEADER,2,false", "NOT_LEADER,3,false"})
+  @MethodSource("org.apache.ratis.LogAppenderTests#leaseAcknowledgements")
   @Timeout(10)
-  void leaseAcknowledgementRequiresCurrentTerm(AppendResult result, long term, boolean renewsLease) throws Exception {
+  void leaseAcknowledgementRequiresCurrentTerm(AppendResult result, long leaderTerm, long replyTerm,
+      boolean acknowledged) throws Exception {
     final LeaderState leaderState = mock(LeaderState.class);
     final TestFollowerInfo follower = new TestFollowerInfo(8, 4);
-    final Timestamp acknowledged = follower.getLastRespondedAppendEntriesSendTime();
+    final Timestamp previousSendTime = follower.getLastRespondedAppendEntriesSendTime();
     final Timestamp responded = follower.getLastRpcResponseTime();
     final LogAppenderDefault appender = spy(newLogAppender(leaderState, follower));
     final RaftServerRpc rpc = mock(RaftServerRpc.class);
-    when(appender.getServer().getRaftServer().getServerRpc()).thenReturn(rpc);
-    final AppendEntriesRequestProto request = AppendEntriesRequestProto.newBuilder().setLeaderTerm(2).build();
+    doReturn(rpc).when(appender).getServerRpc();
+    final AppendEntriesRequestProto request = AppendEntriesRequestProto.newBuilder().setLeaderTerm(leaderTerm).build();
     final AppendEntriesReplyProto reply = AppendEntriesReplyProto.newBuilder()
-        .setResult(result).setTerm(term).setNextIndex(8).build();
+        .setResult(result).setTerm(replyTerm).setNextIndex(8).build();
     when(rpc.appendEntries(any())).thenReturn(reply);
     final AtomicBoolean running = new AtomicBoolean(true);
     doAnswer(invocation -> running.get()).when(appender).isRunning();
@@ -81,18 +80,18 @@ class TestLogAppenderDefault {
 
     appender.run();
 
-    if (renewsLease) {
-      Assertions.assertTrue(follower.getLastRespondedAppendEntriesSendTime().compareTo(acknowledged) > 0,
+    if (acknowledged) {
+      Assertions.assertTrue(follower.getLastRespondedAppendEntriesSendTime().compareTo(previousSendTime) > 0,
           "A follower accepting the current term must provide a new timestamp for lease renewal");
     } else {
-      Assertions.assertEquals(acknowledged, follower.getLastRespondedAppendEntriesSendTime(),
+      Assertions.assertEquals(previousSendTime, follower.getLastRespondedAppendEntriesSendTime(),
           "A rejected or term-mismatched AppendEntries must not renew the leader's lease");
     }
     Assertions.assertTrue(follower.getLastRpcResponseTime().compareTo(responded) > 0,
         "Every reply must update the general RPC response timestamp");
     verify(rpc).appendEntries(request);
     if (result == AppendResult.NOT_LEADER) {
-      verify(leaderState).onFollowerTerm(follower, term);
+      verify(leaderState).onFollowerTerm(follower, replyTerm);
     }
   }
 
