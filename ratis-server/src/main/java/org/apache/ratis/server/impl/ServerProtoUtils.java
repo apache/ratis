@@ -38,16 +38,16 @@ final class ServerProtoUtils {
   private ServerProtoUtils() {}
 
   private static RaftRpcReplyProto.Builder toRaftRpcReplyProtoBuilder(
-      RaftPeerId requestorId, RaftGroupMemberId replyId, boolean success) {
+      RaftPeerId requestorId, RaftGroupMemberId replyId, Long callId, boolean success) {
     return ClientProtoUtils.toRaftRpcReplyProtoBuilder(
-        requestorId.toByteString(), replyId.getPeerId().toByteString(), replyId.getGroupId(), null, success);
+        requestorId.toByteString(), replyId.getPeerId().toByteString(), replyId.getGroupId(), callId, success);
   }
 
   static RequestVoteReplyProto toRequestVoteReplyProto(
       RaftPeerId requestorId, RaftGroupMemberId replyId, boolean success, long term, boolean shouldShutdown,
       TermIndex lastEntry, long callId) {
     return RequestVoteReplyProto.newBuilder()
-        .setServerReply(toRaftRpcReplyProtoBuilder(requestorId, replyId, success).setCallId(callId))
+        .setServerReply(toRaftRpcReplyProtoBuilder(requestorId, replyId, callId, success))
         .setTerm(term)
         .setShouldShutdown(shouldShutdown)
         .setLastEntry((lastEntry != null? lastEntry : TermIndex.INITIAL_VALUE).toProto())
@@ -66,16 +66,17 @@ final class ServerProtoUtils {
   }
 
   static StartLeaderElectionReplyProto toStartLeaderElectionReplyProto(
-      RaftPeerId requestorId, RaftGroupMemberId replyId, boolean success) {
+      RaftPeerId requestorId, RaftGroupMemberId replyId, long callId, boolean success) {
     return StartLeaderElectionReplyProto.newBuilder()
-        .setServerReply(toRaftRpcReplyProtoBuilder(requestorId, replyId, success))
+        .setServerReply(toRaftRpcReplyProtoBuilder(requestorId, replyId, callId, success))
         .build();
   }
 
   static StartLeaderElectionRequestProto toStartLeaderElectionRequestProto(
       RaftGroupMemberId requestorId, RaftPeerId replyId, TermIndex lastEntry) {
     final StartLeaderElectionRequestProto.Builder b = StartLeaderElectionRequestProto.newBuilder()
-        .setServerRequest(ClientProtoUtils.toRaftRpcRequestProtoBuilder(requestorId, replyId));
+        .setServerRequest(ClientProtoUtils.toRaftRpcRequestProtoBuilder(requestorId, replyId)
+            .setCallId(CallId.getAndIncrement()));
     if (lastEntry != null) {
       b.setLeaderLastEntry(lastEntry.toProto());
     }
@@ -83,10 +84,9 @@ final class ServerProtoUtils {
   }
 
   static InstallSnapshotReplyProto toInstallSnapshotReplyProto(
-      RaftPeerId requestorId, RaftGroupMemberId replyId,
+      RaftPeerId requestorId, RaftGroupMemberId replyId, long callId,
       long currentTerm, int requestIndex, InstallSnapshotResult result) {
-    final RaftRpcReplyProto.Builder rb = toRaftRpcReplyProtoBuilder(requestorId,
-        replyId, isSuccess(result));
+    final RaftRpcReplyProto.Builder rb = toRaftRpcReplyProtoBuilder(requestorId, replyId, callId, isSuccess(result));
     final InstallSnapshotReplyProto.Builder builder = InstallSnapshotReplyProto
         .newBuilder().setServerReply(rb).setTerm(currentTerm).setResult(result)
         .setRequestIndex(requestIndex);
@@ -94,12 +94,12 @@ final class ServerProtoUtils {
   }
 
   static InstallSnapshotReplyProto toInstallSnapshotReplyProto(
-      RaftPeerId requestorId, RaftGroupMemberId replyId,
+      RaftPeerId requestorId, RaftGroupMemberId replyId, long callId,
       long currentTerm, InstallSnapshotResult result, long installedSnapshotIndex) {
     final boolean success = isSuccess(result);
     Preconditions.assertTrue(success || installedSnapshotIndex == RaftLog.INVALID_LOG_INDEX,
         () -> "result=" + result + " but installedSnapshotIndex=" + installedSnapshotIndex);
-    final RaftRpcReplyProto.Builder rb = toRaftRpcReplyProtoBuilder(requestorId, replyId, success);
+    final RaftRpcReplyProto.Builder rb = toRaftRpcReplyProtoBuilder(requestorId, replyId, callId, success);
     return InstallSnapshotReplyProto.newBuilder()
         .setServerReply(rb)
         .setTerm(currentTerm)
@@ -109,9 +109,9 @@ final class ServerProtoUtils {
   }
 
   static InstallSnapshotReplyProto toInstallSnapshotReplyProto(
-      RaftPeerId requestorId, RaftGroupMemberId replyId,
+      RaftPeerId requestorId, RaftGroupMemberId replyId, long callId,
       long currentTerm, InstallSnapshotResult result) {
-    return toInstallSnapshotReplyProto(requestorId, replyId, currentTerm, result, RaftLog.INVALID_LOG_INDEX);
+    return toInstallSnapshotReplyProto(requestorId, replyId, callId, currentTerm, result, RaftLog.INVALID_LOG_INDEX);
   }
 
   static ReadIndexRequestProto toReadIndexRequestProto(
@@ -128,7 +128,7 @@ final class ServerProtoUtils {
   static ReadIndexReplyProto toReadIndexReplyProto(
       RaftPeerId requestorId, RaftGroupMemberId replyId, boolean success, long index) {
     return ReadIndexReplyProto.newBuilder()
-        .setServerReply(toRaftRpcReplyProtoBuilder(requestorId, replyId, success))
+        .setServerReply(toRaftRpcReplyProtoBuilder(requestorId, replyId, null, success))
         .setReadIndex(index)
         .build();
   }
@@ -143,8 +143,7 @@ final class ServerProtoUtils {
       long followerCommit, long nextIndex, AppendResult result, long callId,
       long matchIndex, boolean isHeartbeat, long appliedIndex) {
     RaftRpcReplyProto.Builder rpcReply = toRaftRpcReplyProtoBuilder(
-        requestorId, replyId, result == AppendResult.SUCCESS)
-        .setCallId(callId);
+        requestorId, replyId, callId, result == AppendResult.SUCCESS);
     return AppendEntriesReplyProto.newBuilder()
         .setServerReply(rpcReply)
         .setTerm(term)

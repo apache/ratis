@@ -764,6 +764,17 @@ public interface RaftServerConfigKeys {
         setBoolean(properties::setBoolean, INSTALL_SNAPSHOT_ENABLED_KEY, shouldInstallSnapshot);
       }
 
+      /** Temporary rolling-upgrade setting for InstallSnapshot call IDs. */
+      String INSTALL_SNAPSHOT_CALL_ID_ENABLED_KEY = PREFIX + ".install.snapshot.call-id.enabled";
+      boolean INSTALL_SNAPSHOT_CALL_ID_ENABLED_DEFAULT = false;
+      static boolean installSnapshotCallIdEnabled(RaftProperties properties) {
+        return getBoolean(properties::getBoolean,
+            INSTALL_SNAPSHOT_CALL_ID_ENABLED_KEY, INSTALL_SNAPSHOT_CALL_ID_ENABLED_DEFAULT, getDefaultLog());
+      }
+      static void setInstallSnapshotCallIdEnabled(RaftProperties properties, boolean installSnapshotCallIdEnabled) {
+        setBoolean(properties::setBoolean, INSTALL_SNAPSHOT_CALL_ID_ENABLED_KEY, installSnapshotCallIdEnabled);
+      }
+
       String WAIT_TIME_MIN_KEY = PREFIX + ".wait-time.min";
       TimeDuration WAIT_TIME_MIN_DEFAULT = TimeDuration.ONE_MILLISECOND;
       static TimeDuration waitTimeMin(RaftProperties properties) {

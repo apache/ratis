@@ -24,6 +24,7 @@ import org.apache.ratis.client.RaftClientConfigKeys;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.grpc.server.GrpcServicesImpl;
 import org.apache.ratis.proto.RaftProtos.ReadIndexRequestProto;
+import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
 import org.apache.ratis.proto.RaftProtos.SlidingWindowEntry;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientReply;
@@ -53,6 +54,7 @@ import static org.apache.ratis.ReadOnlyRequestTests.CounterStateMachine;
 import static org.apache.ratis.ReadOnlyRequestTests.INCREMENT;
 import static org.apache.ratis.ReadOnlyRequestTests.QUERY;
 import static org.apache.ratis.ReadOnlyRequestTests.assertReplyExact;
+import static org.apache.ratis.server.impl.RaftServerTestUtil.readOnlyAsync;
 
 public class TestReadIndexAdmissionWithGrpc extends BaseTest {
   private static final int WAIT_SECONDS = 10;
@@ -93,6 +95,7 @@ public class TestReadIndexAdmissionWithGrpc extends BaseTest {
       Assertions.assertEquals(2, followers.size());
       final RaftServer.Division follower = followers.get(0);
       final RaftPeerId followerId = follower.getId();
+      final ReadRequestTypeProto readType = RaftClientRequest.readRequestType().getRead();
 
       try (RaftClient leaderClient = cluster.createClient(leaderId);
            RaftClient followerClient = cluster.createClient(followerId)) {
@@ -112,11 +115,13 @@ public class TestReadIndexAdmissionWithGrpc extends BaseTest {
           return true;
         });
         try {
-          final CompletableFuture<Message> accepted = follower.readOnlyAsync(QUERY);
+          final CompletableFuture<Message> accepted =
+              readOnlyAsync(follower, followerClient.getId(), readType, QUERY, null);
           Assertions.assertTrue(dispatched.await(WAIT_SECONDS, TimeUnit.SECONDS), "ReadIndex was not dispatched");
           Assertions.assertFalse(accepted.isDone(), "The first read must remain admitted while dispatch is held");
 
-          final CompletableFuture<Message> rejected = follower.readOnlyAsync(QUERY);
+          final CompletableFuture<Message> rejected =
+              readOnlyAsync(follower, followerClient.getId(), readType, QUERY, null);
           final ExecutionException exception = Assertions.assertThrows(ExecutionException.class,
               () -> rejected.get(WAIT_SECONDS, TimeUnit.SECONDS));
           Assertions.assertInstanceOf(ResourceUnavailableException.class, exception.getCause());
@@ -129,7 +134,8 @@ public class TestReadIndexAdmissionWithGrpc extends BaseTest {
 
           // Admission is per division, and the injection must leave other follower reads and heartbeats alone.
           Assertions.assertEquals("1",
-              followers.get(1).readOnlyAsync(QUERY).get(WAIT_SECONDS, TimeUnit.SECONDS).getContent().toStringUtf8());
+              readOnlyAsync(followers.get(1), followerClient.getId(), readType, QUERY, null)
+                  .get(WAIT_SECONDS, TimeUnit.SECONDS).getContent().toStringUtf8());
 
           release.countDown();
           Assertions.assertEquals("1", accepted.get(WAIT_SECONDS, TimeUnit.SECONDS).getContent().toStringUtf8());

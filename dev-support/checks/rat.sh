@@ -23,7 +23,8 @@ mkdir -p "$REPORT_DIR"
 
 REPORT_FILE="$REPORT_DIR/summary.txt"
 
-${MVN} -B -fn org.apache.rat:apache-rat-plugin:0.13:check
+${MVN} -B -fn org.apache.rat:apache-rat-plugin:check
+rc=$?
 
 cd "$DIR/../.." || exit 1
 
@@ -35,3 +36,4 @@ if [[ -s "${REPORT_FILE}" ]]; then
    exit 1
 fi
 
+exit ${rc}

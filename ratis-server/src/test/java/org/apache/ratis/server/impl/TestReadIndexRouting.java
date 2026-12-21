@@ -78,13 +78,13 @@ class TestReadIndexRouting {
     routing.setField("readOption", RaftServerConfigKeys.Read.Option.LINEARIZABLE);
 
     final CompletableFuture<Message> first =
-        routing.handler.readOnlyAsync(routing.clientId, routing.readRequestType, query);
+        routing.handler.readOnlyAsync(routing.clientId, routing.readRequestType, query, Runnable::run);
     while (!routing.tasks.isEmpty()) {
       routing.tasks.remove().run();
     }
     Assertions.assertFalse(first.isDone());
     final CompletableFuture<Message> second =
-        routing.handler.readOnlyAsync(routing.clientId, routing.readRequestType, query);
+        routing.handler.readOnlyAsync(routing.clientId, routing.readRequestType, query, Runnable::run);
     Assertions.assertFalse(second.isCompletedExceptionally(), "The earlier read must not retain ReadIndex capacity.");
     while (!routing.tasks.isEmpty()) {
       routing.tasks.remove().run();
@@ -114,9 +114,9 @@ class TestReadIndexRouting {
     routing.setField("readOption", RaftServerConfigKeys.Read.Option.LINEARIZABLE);
 
     final CompletableFuture<Message> first =
-        routing.handler.readOnlyAsync(routing.clientId, routing.readRequestType, query);
+        routing.handler.readOnlyAsync(routing.clientId, routing.readRequestType, query, Runnable::run);
     final CompletableFuture<Message> localRejected =
-        routing.handler.readOnlyAsync(routing.clientId, routing.readRequestType, query);
+        routing.handler.readOnlyAsync(routing.clientId, routing.readRequestType, query, Runnable::run);
     Assertions.assertTrue(localRejected.isCompletedExceptionally());
     final ExecutionException localFailure = Assertions.assertThrows(ExecutionException.class,
         () -> localRejected.get(5, TimeUnit.SECONDS));
@@ -138,7 +138,7 @@ class TestReadIndexRouting {
     }
     Assertions.assertSame(answer, first.get(5, TimeUnit.SECONDS));
     final CompletableFuture<Message> next =
-        routing.handler.readOnlyAsync(routing.clientId, routing.readRequestType, query);
+        routing.handler.readOnlyAsync(routing.clientId, routing.readRequestType, query, Runnable::run);
     Assertions.assertFalse(next.isDone());
     while (!routing.tasks.isEmpty()) {
       routing.tasks.remove().run();

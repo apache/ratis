@@ -19,14 +19,20 @@ package org.apache.ratis.server.impl;
 
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
+import org.apache.ratis.proto.RaftProtos.RaftConfigurationProto;
+import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
+import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftGroupMemberId;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.server.RaftServerConfigKeys;
+import org.apache.ratis.server.raftlog.LogProtoUtils;
 import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.statemachine.impl.BaseStateMachine;
 import org.apache.ratis.util.LifeCycle;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
@@ -40,26 +46,83 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 public class TestStateMachineUpdater {
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  public void testApplyFailureClosesStateMachine(boolean shutdownFirst) throws Exception {
+  private final RaftServerImpl server = Mockito.mock(RaftServerImpl.class);
+  private final RaftLog log = Mockito.mock(RaftLog.class);
+  private final BaseStateMachine stateMachine = Mockito.spy(new BaseStateMachine());
+  private final AtomicLong applied = new AtomicLong();
+  private StateMachineUpdater updater;
+
+  @BeforeEach
+  public void setupServer() {
     final RaftProperties properties = new RaftProperties();
     RaftServerConfigKeys.Snapshot.setAutoTriggerEnabled(properties, false);
+    final ServerState serverState = Mockito.mock(ServerState.class);
     final RaftGroupMemberId memberId = RaftGroupMemberId.valueOf(
         RaftPeerId.valueOf("s0"), RaftGroupId.randomId());
-    final RaftServerImpl server = Mockito.mock(RaftServerImpl.class);
-    final ServerState serverState = Mockito.mock(ServerState.class);
-    final RaftLog log = Mockito.mock(RaftLog.class);
     Mockito.when(server.getMemberId()).thenReturn(memberId);
     Mockito.when(serverState.getMemberId()).thenReturn(memberId);
     Mockito.when(serverState.getLog()).thenReturn(log);
+    Mockito.when(server.getSnapshotRequestHandler()).thenReturn(Mockito.mock(SnapshotManagementRequestHandler.class));
+    updater = new StateMachineUpdater(stateMachine, server, serverState, 0, properties, applied::set);
+  }
 
+  private CompletableFuture<Message> mockWrite(long index) throws Exception {
+    final LogEntryProto entry = LogProtoUtils.toLogEntryProto(StateMachineLogEntryProto.getDefaultInstance(), 1, index);
+    final CompletableFuture<Message> future = new CompletableFuture<>();
+    Mockito.when(log.get(index)).thenReturn(entry);
+    Mockito.when(server.applyLogToStateMachine(entry)).thenAnswer(invocation -> future.exceptionally(e -> null));
+    return future;
+  }
+
+  @Test
+  public void testOutOfOrderWrites() throws Exception {
+    Mockito.when(log.getLastCommittedIndex()).thenReturn(3L);
+    final CompletableFuture<Message> first = mockWrite(1);
+    mockWrite(2).complete(Message.EMPTY);
+    mockWrite(3).completeExceptionally(new IllegalArgumentException("Rejected write"));
+    updater.start();
+    try {
+      Mockito.verify(server.getSnapshotRequestHandler(), Mockito.timeout(5000).atLeastOnce())
+          .shouldTriggerTakingSnapshot();
+      Assertions.assertEquals(0, applied.get());
+    } finally {
+      first.complete(Message.EMPTY);
+      updater.stopAndJoin();
+    }
+    Assertions.assertEquals(3, applied.get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testTrailingNonTransactionWaitsForWrite(boolean metadata) throws Exception {
+    Mockito.when(log.getLastCommittedIndex()).thenReturn(2L);
+    final CompletableFuture<Message> first = mockWrite(1);
+    final LogEntryProto last = metadata ? LogProtoUtils.toLogEntryProto(1L, 1, 2)
+        : LogEntryProto.newBuilder().setTerm(1).setIndex(2)
+            .setConfigurationEntry(RaftConfigurationProto.getDefaultInstance()).build();
+    Mockito.when(log.get(2)).thenReturn(last);
+    Mockito.when(server.applyLogToStateMachine(last)).thenReturn(CompletableFuture.completedFuture(null));
+    updater.start();
+    try {
+      // The updater checks for a snapshot after dispatching both entries.
+      Mockito.verify(server.getSnapshotRequestHandler(), Mockito.timeout(5000).atLeastOnce())
+          .shouldTriggerTakingSnapshot();
+      Assertions.assertEquals(0, applied.get());
+    } finally {
+      first.complete(Message.EMPTY);
+      updater.stopAndJoin();
+    }
+    Assertions.assertEquals(2, applied.get());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testApplyFailureClosesStateMachine(boolean shutdownFirst) throws Exception {
     final CountDownLatch applying = new CountDownLatch(1);
     final CountDownLatch failApply = new CountDownLatch(1);
     final CountDownLatch stopIndexRead = new CountDownLatch(1);
     final CompletableFuture<Thread> applyThread = new CompletableFuture<>();
     final CompletableFuture<Void> failureClosing = new CompletableFuture<>();
-    final BaseStateMachine stateMachine = Mockito.spy(new BaseStateMachine());
     Mockito.doAnswer(invocation -> {
       applyThread.complete(Thread.currentThread());
       applying.countDown();
@@ -78,12 +141,9 @@ public class TestStateMachineUpdater {
     });
     Mockito.when(server.applyLogToStateMachine(entry)).thenAnswer(invocation -> {
       stateMachine.notifyTermIndexUpdated(1, 1);
-      return null;
+      return CompletableFuture.completedFuture(null);
     });
 
-    final AtomicLong applied = new AtomicLong();
-    final StateMachineUpdater updater = new StateMachineUpdater(
-        stateMachine, server, serverState, 0, properties, applied::set);
     final LifeCycle lifeCycle = new LifeCycle("test-server");
     lifeCycle.transition(LifeCycle.State.STARTING);
     lifeCycle.transition(LifeCycle.State.RUNNING);
