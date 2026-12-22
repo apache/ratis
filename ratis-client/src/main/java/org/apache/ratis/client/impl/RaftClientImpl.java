@@ -19,11 +19,13 @@ package org.apache.ratis.client.impl;
 
 import org.apache.ratis.client.DataStreamClient;
 import org.apache.ratis.client.RaftClient;
+import org.apache.ratis.client.RaftClientConfigKeys;
 import org.apache.ratis.client.RaftClientRpc;
 import org.apache.ratis.client.api.DataStreamApi;
 import org.apache.ratis.client.api.LeaderElectionManagementApi;
 import org.apache.ratis.client.api.SnapshotManagementApi;
 import org.apache.ratis.client.retry.ClientRetryEvent;
+import org.apache.ratis.client.retry.ExpiryRetryPolicy;
 import org.apache.ratis.conf.Parameters;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.proto.RaftProtos.SlidingWindowEntry;
@@ -207,7 +209,8 @@ public final class RaftClientImpl implements RaftClient {
     this.leaderId = Objects.requireNonNull(computeLeaderId(leaderId, group),
         () -> "this.leaderId is set to null, leaderId=" + leaderId + ", group=" + group);
     this.repliedCallIds = new RepliedCallIds(clientId);
-    this.retryPolicy = Objects.requireNonNull(retryPolicy, "retry policy can't be null");
+    this.retryPolicy = new ExpiryRetryPolicy(RaftClientConfigKeys.Rpc.requestRetryCacheExpiryTime(properties),
+        Objects.requireNonNull(retryPolicy, "retry policy can't be null"));
 
     clientRpc.addRaftPeers(group.getPeers());
     this.clientRpc = clientRpc;
