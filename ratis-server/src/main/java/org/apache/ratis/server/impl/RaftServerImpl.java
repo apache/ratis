@@ -1748,7 +1748,7 @@ class RaftServerImpl implements RaftServer.Division,
   }
 
   void onGroupLeaderElected() {
-    transferLeadership.complete(TransferLeadership.Result.SUCCESS);
+    transferLeadership.onLeaderElected();
   }
 
   boolean isRunning() {

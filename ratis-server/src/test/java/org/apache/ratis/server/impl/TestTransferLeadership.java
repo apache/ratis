@@ -24,8 +24,10 @@ import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.protocol.TransferLeadershipRequest;
 import org.apache.ratis.protocol.exceptions.TransferLeadershipException;
+import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.leader.FollowerInfo;
 import org.apache.ratis.server.leader.LogAppender;
+import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.util.TimeoutExecutor;
 import org.apache.ratis.util.function.CheckedRunnable;
 import org.junit.jupiter.api.BeforeEach;
@@ -85,7 +87,7 @@ class TestTransferLeadership {
     final CompletableFuture<RaftClientReply> first = start(1, 2000);
     final CheckedRunnable<?> firstTimeout = timeouts.remove();
     when(state.getLeaderId()).thenReturn(target);
-    transfer.complete(TransferLeadership.Result.SUCCESS);
+    transfer.onLeaderElected();
     assertTrue(first.get(1, TimeUnit.SECONDS).isSuccess());
 
     when(state.getLeaderId()).thenReturn(null);
@@ -95,9 +97,35 @@ class TestTransferLeadership {
     assertTrue(transfer.isSteppingDown());
 
     when(state.getLeaderId()).thenReturn(target);
-    transfer.complete(TransferLeadership.Result.SUCCESS);
+    transfer.onLeaderElected();
     assertTrue(second.get(1, TimeUnit.SECONDS).isSuccess());
     assertFalse(transfer.isSteppingDown());
+  }
+
+  @Test
+  void testStaleFollowerReplyDoesNotAbortNextTransfer() throws Exception {
+    final CompletableFuture<RaftClientReply> first = start(1, 2000);
+    final CheckedRunnable<?> firstTimeout = timeouts.remove();
+    final CompletableFuture<RaftClientReply> second = first.thenCompose(reply -> start(2, 60000));
+
+    final long index = RaftServerConfigKeys.LeaderElection.LEADER_TRANSFER_APPLIED_INDEX_GAP_DEFAULT + 1;
+    when(state.getLastEntry()).thenReturn(TermIndex.valueOf(1, index));
+    final FollowerInfo follower = mock(FollowerInfo.class);
+    when(follower.getId()).thenReturn(target);
+    when(follower.getMatchIndex()).thenReturn(index);
+    when(follower.getAppliedIndex()).thenAnswer(invocation -> {
+      // Expire the first transfer and start the second while checking the first follower reply.
+      firstTimeout.run();
+      return 0L;
+    });
+
+    transfer.onFollowerAppendEntriesReply(follower);
+    assertTrue(first.isDone());
+    assertFalse(second.isDone());
+
+    when(state.getLeaderId()).thenReturn(target);
+    transfer.onLeaderElected();
+    assertTrue(second.get(1, TimeUnit.SECONDS).isSuccess());
   }
 
   @Test
