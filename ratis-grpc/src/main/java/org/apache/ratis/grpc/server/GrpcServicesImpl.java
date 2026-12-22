@@ -24,7 +24,6 @@ import org.apache.ratis.grpc.metrics.intercept.server.MetricServerInterceptor;
 import org.apache.ratis.util.NettyUtils;
 import org.apache.ratis.protocol.AdminAsynchronousProtocol;
 import org.apache.ratis.protocol.RaftGroupId;
-import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.rpc.SupportedRpcType;
 import org.apache.ratis.server.RaftServer;
@@ -112,16 +111,9 @@ public final class GrpcServicesImpl
     private int serverPort;
     private SslContext serverSslContextForServer;
     private SslContext serverSslContextForClient;
-    private int serverStubPoolSize;
-    private int logAppenderConnections;
 
     private SizeInBytes messageSizeMax;
     private SizeInBytes flowControlWindow;
-    private TimeDuration requestTimeoutDuration;
-    private boolean separateHeartbeatChannel;
-    private TimeDuration channelShutdownGracefulTimeout;
-    private TimeDuration channelShutdownForcefulTimeout;
-    private boolean proxyEnabled;
 
     private EventLoopGroup serverBosses;
     private EventLoopGroup serverWorkers;
@@ -141,13 +133,6 @@ public final class GrpcServicesImpl
       this.serverPort = GrpcConfigKeys.Server.port(properties);
       this.messageSizeMax = GrpcConfigKeys.messageSizeMax(properties, LOG::info);
       this.flowControlWindow = GrpcConfigKeys.flowControlWindow(properties, LOG::info);
-      this.requestTimeoutDuration = RaftServerConfigKeys.Rpc.requestTimeout(properties);
-      this.separateHeartbeatChannel = GrpcConfigKeys.Server.heartbeatChannel(properties);
-      this.serverStubPoolSize = GrpcConfigKeys.Server.stubPoolSize(properties);
-      this.logAppenderConnections = GrpcConfigKeys.Server.logAppenderConnections(properties);
-      this.channelShutdownGracefulTimeout = GrpcConfigKeys.Server.channelShutdownGracefulTimeout(properties);
-      this.channelShutdownForcefulTimeout = GrpcConfigKeys.Server.channelShutdownForcefulTimeout(properties);
-      this.proxyEnabled = GrpcConfigKeys.proxyEnabled(properties, LOG::info);
 
       final SizeInBytes appenderBufferSize = RaftServerConfigKeys.Log.Appender.bufferByteLimit(properties);
       final SizeInBytes gap = SizeInBytes.ONE_MB;
@@ -170,12 +155,6 @@ public final class GrpcServicesImpl
     public Builder setServerCredentials(ServerCredentials credentials) {
       this.serverCredentials = credentials;
       return this;
-    }
-
-    private GrpcServerProtocolClient newGrpcServerProtocolClient(RaftPeer target, EventLoopGroup eventLoopGroup) {
-      return new GrpcServerProtocolClient(target, proxyEnabled, serverStubPoolSize, logAppenderConnections,
-          flowControlWindow.getSizeInt(), requestTimeoutDuration, serverSslContextForClient, separateHeartbeatChannel,
-          eventLoopGroup, channelShutdownGracefulTimeout, channelShutdownForcefulTimeout);
     }
 
     private ExecutorService newExecutor() {
@@ -339,7 +318,8 @@ public final class GrpcServicesImpl
 
   private GrpcServicesImpl(Builder b) {
     super(b.server::getId, id -> new PeerProxyMap<>(id.toString(),
-        peer -> b.newGrpcServerProtocolClient(peer, b.clientWorkers)));
+        peer -> new GrpcServerProtocolClient(peer, b.server.getProperties(),
+            b.serverSslContextForClient, b.clientWorkers)));
 
     this.serverBosses = b.serverBosses;
     this.serverWorkers = b.serverWorkers;
