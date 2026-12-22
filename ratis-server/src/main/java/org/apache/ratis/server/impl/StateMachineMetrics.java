@@ -23,7 +23,6 @@ import org.apache.ratis.metrics.RatisMetricRegistry;
 import org.apache.ratis.metrics.RatisMetrics;
 import org.apache.ratis.metrics.Timekeeper;
 import org.apache.ratis.server.raftlog.RaftLogIndex;
-import org.apache.ratis.statemachine.StateMachine;
 
 import java.util.function.LongSupplier;
 
@@ -40,16 +39,9 @@ public final class StateMachineMetrics extends RatisMetrics {
   public static final String STATEMACHINE_TAKE_SNAPSHOT_TIMER = "takeSnapshot";
 
   public static StateMachineMetrics getStateMachineMetrics(
-      RaftServerImpl server, RaftLogIndex appliedIndex,
-      StateMachine stateMachine) {
+      Object serverId, RaftLogIndex submittedApplyIndex, RaftLogIndex completedApplyIndex) {
 
-    String serverId = server.getMemberId().toString();
-    LongSupplier getApplied = appliedIndex::get;
-    LongSupplier getApplyCompleted =
-        () -> (stateMachine.getLastAppliedTermIndex() == null) ? -1
-            : stateMachine.getLastAppliedTermIndex().getIndex();
-
-    return new StateMachineMetrics(serverId, getApplied, getApplyCompleted);
+    return new StateMachineMetrics(serverId.toString(), submittedApplyIndex::get, completedApplyIndex::get);
   }
 
   private final Timekeeper takeSnapshotTimer = getRegistry().timer(STATEMACHINE_TAKE_SNAPSHOT_TIMER);
