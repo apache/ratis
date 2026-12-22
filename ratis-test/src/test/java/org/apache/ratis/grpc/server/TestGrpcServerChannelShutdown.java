@@ -18,7 +18,6 @@
 package org.apache.ratis.grpc.server;
 
 import org.apache.ratis.BaseTest;
-import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto;
 import org.apache.ratis.proto.RaftProtos.AppendEntriesRequestProto;
 import org.apache.ratis.proto.RaftProtos.ReadIndexReplyProto;
 import org.apache.ratis.proto.RaftProtos.ReadIndexRequestProto;
@@ -86,7 +85,7 @@ public class TestGrpcServerChannelShutdown extends BaseTest {
   private GrpcServerProtocolClient newClient(int connections) {
     final RaftPeer peer = RaftPeer.newBuilder().setId("s0").setAddress("localhost:" + server.getPort()).build();
     // the request timeout must not end the calls before the shutdown
-    return new GrpcServerProtocolClient(peer, connections, 1, 1 << 20, TimeDuration.valueOf(1, TimeUnit.MINUTES),
+    return new GrpcServerProtocolClient(peer, false, connections, 1, 1 << 20, TimeDuration.valueOf(1, TimeUnit.MINUTES),
         null, false, null, GRACEFUL, FORCEFUL);
   }
 

@@ -121,6 +121,7 @@ public final class GrpcServicesImpl
     private boolean separateHeartbeatChannel;
     private TimeDuration channelShutdownGracefulTimeout;
     private TimeDuration channelShutdownForcefulTimeout;
+    private boolean proxyEnabled;
 
     private EventLoopGroup serverBosses;
     private EventLoopGroup serverWorkers;
@@ -146,6 +147,7 @@ public final class GrpcServicesImpl
       this.logAppenderConnections = GrpcConfigKeys.Server.logAppenderConnections(properties);
       this.channelShutdownGracefulTimeout = GrpcConfigKeys.Server.channelShutdownGracefulTimeout(properties);
       this.channelShutdownForcefulTimeout = GrpcConfigKeys.Server.channelShutdownForcefulTimeout(properties);
+      this.proxyEnabled = GrpcConfigKeys.proxyEnabled(properties, LOG::info);
 
       final SizeInBytes appenderBufferSize = RaftServerConfigKeys.Log.Appender.bufferByteLimit(properties);
       final SizeInBytes gap = SizeInBytes.ONE_MB;
@@ -171,7 +173,7 @@ public final class GrpcServicesImpl
     }
 
     private GrpcServerProtocolClient newGrpcServerProtocolClient(RaftPeer target, EventLoopGroup eventLoopGroup) {
-      return new GrpcServerProtocolClient(target, serverStubPoolSize, logAppenderConnections,
+      return new GrpcServerProtocolClient(target, proxyEnabled, serverStubPoolSize, logAppenderConnections,
           flowControlWindow.getSizeInt(), requestTimeoutDuration, serverSslContextForClient, separateHeartbeatChannel,
           eventLoopGroup, channelShutdownGracefulTimeout, channelShutdownForcefulTimeout);
     }

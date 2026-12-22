@@ -38,7 +38,7 @@ public class TestGrpcServerProtocolClientChannels extends BaseTest {
   private static final RaftPeer PEER = RaftPeer.newBuilder().setId("s1").setAddress("localhost:1").build();
 
   private static GrpcServerProtocolClient newClient(int appendEntriesConnections) {
-    return new GrpcServerProtocolClient(PEER, 1, appendEntriesConnections, 1 << 20,
+    return new GrpcServerProtocolClient(PEER, false, 1, appendEntriesConnections, 1 << 20,
         TimeDuration.valueOf(3, TimeUnit.SECONDS), null, true, null,
         GrpcConfigKeys.CHANNEL_SHUTDOWN_GRACEFUL_TIMEOUT_DEFAULT,
         GrpcConfigKeys.CHANNEL_SHUTDOWN_FORCEFUL_TIMEOUT_DEFAULT);

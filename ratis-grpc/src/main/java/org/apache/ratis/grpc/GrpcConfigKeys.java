@@ -61,6 +61,27 @@ public interface GrpcConfigKeys {
     setBoolean(properties::setBoolean, USE_EPOLL_KEY, useEpoll);
   }
 
+  /**
+   * Should the gRPC channels use proxy?
+   * Environments using a proxy must enable it.
+   * Environments having a proxy (say, for outside HTTP traffic)
+   * but not using it (say, for internal traffic) should disable it.
+   * <p>
+   * When it is enabled, the channels detect proxy using the gRPC default {@code ProxyDetector},
+   * which uses the JVM {@link java.net.ProxySelector}, i.e. the system properties such as
+   * https.proxyHost, https.proxyPort and http.nonProxyHosts, and the GRPC_PROXY_EXP environment variable.
+   * <p>
+   * When it is disabled (the default), the channels always connect directly and ignore any proxy settings.
+   */
+  String PROXY_ENABLED_KEY = PREFIX + ".proxy.enabled";
+  boolean PROXY_ENABLED_DEFAULT = false;
+  static boolean proxyEnabled(RaftProperties properties, Consumer<String> logger) {
+    return getBoolean(properties::getBoolean, PROXY_ENABLED_KEY, PROXY_ENABLED_DEFAULT, logger);
+  }
+  static void setProxyEnabled(RaftProperties properties, boolean enabled) {
+    setBoolean(properties::setBoolean, PROXY_ENABLED_KEY, enabled);
+  }
+
   /** The default channel shutdown timeouts for both {@link Client} and {@link Server}. */
   TimeDuration CHANNEL_SHUTDOWN_GRACEFUL_TIMEOUT_DEFAULT = TimeDuration.valueOf(3, TimeUnit.SECONDS);
   TimeDuration CHANNEL_SHUTDOWN_FORCEFUL_TIMEOUT_DEFAULT = TimeDuration.valueOf(2, TimeUnit.SECONDS);

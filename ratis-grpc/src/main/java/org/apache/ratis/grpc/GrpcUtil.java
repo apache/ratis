@@ -25,6 +25,8 @@ import org.apache.ratis.thirdparty.io.grpc.Metadata;
 import org.apache.ratis.thirdparty.io.grpc.Status;
 import org.apache.ratis.thirdparty.io.grpc.StatusRuntimeException;
 import org.apache.ratis.thirdparty.io.grpc.netty.GrpcSslContexts;
+import org.apache.ratis.thirdparty.io.grpc.netty.InternalNettyChannelBuilder;
+import org.apache.ratis.thirdparty.io.grpc.netty.NettyChannelBuilder;
 import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
 import org.apache.ratis.thirdparty.io.netty.handler.ssl.ApplicationProtocolConfig;
 import org.apache.ratis.thirdparty.io.netty.handler.ssl.ClientAuth;
@@ -232,6 +234,29 @@ public interface GrpcUtil {
     Metadata build() {
       return trailers;
     }
+  }
+
+  /**
+   * Create a {@link NettyChannelBuilder} such that
+   * (1) gRPC census stats/tracing is always disabled, and
+   * (2) proxy can be enabled or disabled.
+   * <p>
+   * Note that grpc-census, which is a deprecated project, is not included in ratis-thirdparty.
+   * When census is enabled (the default),
+   * {@link NettyChannelBuilder#build()} tries to load the census classes on every call;
+   * each attempt fails with an uncached {@link ClassNotFoundException}.
+   * <p>
+   * When proxy is disabled, the channel ignores any proxy settings and always connects directly;
+   * see {@link GrpcConfigKeys#PROXY_ENABLED_KEY}.
+   */
+  static NettyChannelBuilder newNettyChannelBuilder(String target, boolean proxyEnabled) {
+    final NettyChannelBuilder builder = NettyChannelBuilder.forTarget(target);
+    InternalNettyChannelBuilder.setStatsEnabled(builder, false);
+    InternalNettyChannelBuilder.setTracingEnabled(builder, false);
+    if (!proxyEnabled) {
+      builder.proxyDetector(uri -> null);
+    }
+    return builder;
   }
 
   /** Shut down the given channel using the default timeouts. */

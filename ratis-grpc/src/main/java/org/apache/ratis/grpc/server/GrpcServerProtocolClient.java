@@ -66,15 +66,18 @@ class GrpcServerProtocolClient implements Closeable {
   //visible for using in log / error messages AND to use in instrumented tests
   private final RaftPeerId raftPeerId;
   private final EventLoopGroup eventLoopGroup;
+  private final boolean proxyEnabled;
 
   @SuppressWarnings("checkstyle:ParameterNumber")
-  GrpcServerProtocolClient(RaftPeer target, int connections, int appendEntriesConnections, int flowControlWindow,
+  GrpcServerProtocolClient(RaftPeer target, boolean proxyEnabled,
+      int connections, int appendEntriesConnections, int flowControlWindow,
       TimeDuration requestTimeout, SslContext sslContext, boolean separateHBChannel,
       EventLoopGroup eventLoopGroup, TimeDuration channelShutdownGracefulTimeout,
       TimeDuration channelShutdownForcefulTimeout) {
     raftPeerId = target.getId();
     LOG.info("Build channel for {}", target);
     this.eventLoopGroup = eventLoopGroup;
+    this.proxyEnabled = proxyEnabled;
     this.channelShutdownGracefulTimeout = channelShutdownGracefulTimeout;
     this.channelShutdownForcefulTimeout = channelShutdownForcefulTimeout;
     channel = buildChannel(target, flowControlWindow, sslContext);
@@ -107,15 +110,13 @@ class GrpcServerProtocolClient implements Closeable {
   }
 
   GrpcStubPool<RaftServerProtocolServiceStub> newGrpcStubPool(String address, SslContext sslContext, int connections) {
-    return new GrpcStubPool<>(connections, address, sslContext, RaftServerProtocolServiceGrpc::newStub, 16,
+    return new GrpcStubPool<>(connections, address, proxyEnabled, sslContext, RaftServerProtocolServiceGrpc::newStub,
+        16,
         eventLoopGroup, channelShutdownGracefulTimeout, channelShutdownForcefulTimeout);
   }
 
   private ManagedChannel buildChannel(RaftPeer target, int flowControlWindow, SslContext sslContext) {
-    NettyChannelBuilder channelBuilder =
-        NettyChannelBuilder.forTarget(target.getAddress());
-    // ignore any http proxy for grpc
-    channelBuilder.proxyDetector(uri -> null);
+    final NettyChannelBuilder channelBuilder = GrpcUtil.newNettyChannelBuilder(target.getAddress(), proxyEnabled);
 
     if (sslContext != null) {
       channelBuilder.useTransportSecurity().sslContext(sslContext);
