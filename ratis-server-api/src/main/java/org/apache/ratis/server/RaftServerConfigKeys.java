@@ -276,7 +276,7 @@ public interface RaftServerConfigKeys {
       String PREFIX = Read.PREFIX + ".stale-read";
 
       String WAIT_FOR_APPLY_ENABLED_KEY = PREFIX + ".wait-for-apply.enabled";
-      boolean WAIT_FOR_APPLY_ENABLED_DEFAULT = true;
+      boolean WAIT_FOR_APPLY_ENABLED_DEFAULT = false;
       static boolean waitForApplyEnabled(RaftProperties properties) {
         return getBoolean(properties::getBoolean, WAIT_FOR_APPLY_ENABLED_KEY,
             WAIT_FOR_APPLY_ENABLED_DEFAULT, getDefaultLog());
