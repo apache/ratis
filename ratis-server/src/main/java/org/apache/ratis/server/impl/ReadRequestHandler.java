@@ -168,7 +168,10 @@ class ReadRequestHandler {
         && !readRequestType.getReadAfterWriteConsistent()) {
       return readIndexBatching.submit(clientId, readRequestType);
     }
-    return sendReadIndexAsyncImpl(clientId, readRequestType);
+    final RaftPeerId leaderId = server.getInfo().getLeaderId();
+    // Only recheck the role under the server monitor if promotion raced with this unbatched read.
+    return server.getId().equals(leaderId) ? sendReadIndexAsyncImpl(clientId, readRequestType)
+        : sendReadIndexRpc(clientId, readRequestType, leaderId);
   }
 
   private CompletableFuture<ReadIndexReplyProto> sendReadIndexAsyncImpl(
@@ -184,6 +187,11 @@ class ReadRequestHandler {
       return getReadIndex(clientId, readRequestType, leader)
           .thenApply(index -> toReadIndexReplyProto(server.getId(), getMemberId(), true, index));
     }
+    return sendReadIndexRpc(clientId, readRequestType, leaderId);
+  }
+
+  private CompletableFuture<ReadIndexReplyProto> sendReadIndexRpc(
+      ClientId clientId, ReadRequestTypeProto readRequestType, RaftPeerId leaderId) {
     if (leaderId == null) {
       return JavaUtils.completeExceptionally(new ReadIndexException(getMemberId() + ": Leader is unknown."));
     }

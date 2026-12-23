@@ -204,25 +204,28 @@ class TestReadIndexRouting {
     Assertions.assertEquals(readRequestType, request.getValue().getClientRequest().getRead());
   }
 
-  @Test
-  void testQueuedBatchUsesLocalLeaderAfterPromotion() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testUsesLocalLeaderAfterPromotion(boolean batched) throws Exception {
     final Routing routing = new Routing();
     when(routing.role.getCurrentRole()).thenReturn(RaftPeerRole.FOLLOWER);
-    final CompletableFuture<ReadIndexReplyProto> read = routing.send("sendReadIndexAsync");
-    Assertions.assertFalse(read.isDone());
-    verify(routing.rpc, times(0)).readIndexAsync(any());
-
     final LeaderStateImpl leader = mock(LeaderStateImpl.class);
     when(leader.getReadIndex(null)).thenReturn(CompletableFuture.completedFuture(20L));
-    synchronized (routing.server) {
+    // The read starts on a follower, but this server becomes leader before dispatch.
+    when(routing.role.getLeaderState()).thenReturn(Optional.empty()).thenReturn(Optional.of(leader));
+    when(routing.info.getLeaderId()).thenReturn(routing.id);
+    when(routing.state.getReadRequests()).thenReturn(new ReadRequests(20, new RaftProperties()));
+    final ReadRequestHandler handler = batched ? routing.handler
+        : new ReadRequestHandler(routing.server, new RaftProperties());
+    final CompletableFuture<Long> read = handler.readIndexAsync(routing.clientId, routing.readRequestType);
+    if (batched) {
+      Assertions.assertFalse(read.isDone());
       when(routing.role.getCurrentRole()).thenReturn(RaftPeerRole.LEADER);
-      when(routing.role.getLeaderState()).thenReturn(Optional.of(leader));
-      when(routing.info.getLeaderId()).thenReturn(routing.id);
+      while (!routing.tasks.isEmpty()) {
+        routing.tasks.remove().run();
+      }
     }
-    while (!routing.tasks.isEmpty()) {
-      routing.tasks.remove().run();
-    }
-    Assertions.assertEquals(20, read.get(5, TimeUnit.SECONDS).getReadIndex());
+    Assertions.assertEquals(20L, read.get(5, TimeUnit.SECONDS));
     verify(leader).getReadIndex(null);
     verify(routing.rpc, times(0)).readIndexAsync(any());
   }
