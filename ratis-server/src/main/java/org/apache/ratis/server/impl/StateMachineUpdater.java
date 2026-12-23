@@ -239,7 +239,8 @@ class StateMachineUpdater implements Runnable {
     // Thus it is possible to have applied > committed initially.
     final long applied = submittedApplyIndex.get();
     for(; applied >= raftLog.getLastCommittedIndex() && state == State.RUNNING && !shouldStop(); ) {
-      if (server.getSnapshotRequestHandler().shouldTriggerTakingSnapshot()) {
+      // Recheck while idle: the auto-trigger threshold may be reached after the last apply future completes.
+      if (shouldTakeSnapshot()) {
         takeSnapshot(applyLogFutures);
       }
       if (awaitForSignal.await(100, TimeUnit.MILLISECONDS)) {
