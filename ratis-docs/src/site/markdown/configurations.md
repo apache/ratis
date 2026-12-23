@@ -195,6 +195,21 @@ if it fails to receive any RPC responses from this peer within this specified ti
 
 --------------------------------------------------------------------------------
 
+| **Property**    | `raft.server.read.stale-read.wait-for-apply.enabled` |
+|:----------------|:----------------------------------------------------|
+| **Description** | whether the server waits for the minimum index to be applied before serving a stale read |
+| **Type**        | boolean                                             |
+| **Default**     | false                                               |
+
+In both modes, the server rejects a stale read if it has not committed `minIndex`.
+
+* When disabled (default), the server calls `StateMachine.queryStale(message, minIndex)` directly.
+  The state machine can wait for `minIndex` or complete the query exceptionally if it is behind.
+* When enabled, the server waits up to `raft.server.read.timeout` for the state machine to apply
+  entries through `minIndex`, then calls `StateMachine.query(message)`.
+
+--------------------------------------------------------------------------------
+
 | **Property**    | `raft.server.read.leader.lease.enabled`                    |
 |:----------------|:-----------------------------------------------------------|
 | **Description** | whether to enable lease in linearizable read-only requests |

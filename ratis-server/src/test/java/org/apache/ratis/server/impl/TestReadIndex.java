@@ -27,6 +27,7 @@ import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
 import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
 import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
+import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftGroupMemberId;
@@ -36,11 +37,13 @@ import org.apache.ratis.protocol.exceptions.NotLeaderException;
 import org.apache.ratis.protocol.exceptions.ReadException;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.ServerNotReadyException;
+import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.protocol.RaftServerAsynchronousProtocol;
 import org.apache.ratis.server.raftlog.LogProtoUtils;
 import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.statemachine.StateMachine;
+import org.apache.ratis.util.JavaUtils;
 import org.apache.ratis.util.LifeCycle;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -73,6 +76,39 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 public class TestReadIndex {
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  public void testStaleReadWaitForApply(boolean waitForApply) throws Exception {
+    final RaftProperties properties = new RaftProperties();
+    RaftServerConfigKeys.Read.StaleRead.setWaitForApplyEnabled(properties, waitForApply);
+    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.DEFAULT, properties);
+    final Message query = Message.valueOf("query");
+    final RaftClientRequest request = RaftClientRequest.newBuilder().setClientId(fixture.clientId)
+        .setServerId(fixture.memberId.getPeerId()).setGroupId(fixture.memberId.getGroupId())
+        .setType(RaftClientRequest.staleReadRequestType(10)).setMessage(query).build();
+    when(fixture.server.getState().getLog().getLastCommittedIndex()).thenReturn(10L);
+    final StateMachineException failure = new StateMachineException("Not applied yet");
+    when(fixture.stateMachine.queryStale(query, 10L)).thenReturn(JavaUtils.completeExceptionally(failure));
+    when(fixture.server.newExceptionReply(request, failure)).thenCallRealMethod();
+    final Message answer = Message.valueOf("answer");
+    when(fixture.stateMachine.query(query)).thenReturn(CompletableFuture.completedFuture(answer));
+    when(fixture.server.newReplyBuilder(request)).thenReturn(RaftClientReply.newBuilder().setRequest(request));
+
+    final CompletableFuture<RaftClientReply> read = fixture.handler.staleReadAsync(request);
+    if (waitForApply) {
+      Assertions.assertFalse(read.isDone());
+      Assertions.assertTrue(fixture.queries.isEmpty());
+      fixture.reads.getAppliedIndexConsumer().accept(10);
+      fixture.queries.remove().run();
+      verify(fixture.stateMachine, never()).queryStale(query, 10L);
+      Assertions.assertSame(answer, read.get(5, TimeUnit.SECONDS).getMessage());
+    } else {
+      verify(fixture.stateMachine).queryStale(query, 10L);
+      verify(fixture.stateMachine, never()).query(any());
+      Assertions.assertSame(failure, read.get(5, TimeUnit.SECONDS).getStateMachineException());
+    }
+  }
+
   @ParameterizedTest
   @CsvSource({"DEFAULT, false", "LINEARIZABLE, false", "LINEARIZABLE, true"})
   public void testLocalReadOnlyUsesCustomExecutor(RaftServerConfigKeys.Read.Option option,
@@ -473,7 +509,10 @@ public class TestReadIndex {
     private final ReadRequestHandler handler;
 
     Fixture(RaftServerConfigKeys.Read.Option option) throws IOException {
-      final RaftProperties properties = new RaftProperties();
+      this(option, new RaftProperties());
+    }
+
+    Fixture(RaftServerConfigKeys.Read.Option option, RaftProperties properties) throws IOException {
       RaftServerConfigKeys.Read.setOption(properties, option);
       reads = new ReadRequests(0, properties);
       when(server.getId()).thenReturn(memberId.getPeerId());
