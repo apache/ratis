@@ -85,9 +85,12 @@ import static java.lang.Boolean.FALSE;
 import static java.lang.Boolean.TRUE;
 import static org.apache.ratis.server.raftlog.segmented.BufferedWriteChannel.FILE_CHANNEL_FORCE;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.apache.ratis.server.raftlog.segmented.SegmentedRaftLogWorker.RUN_WORKER;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -893,6 +896,53 @@ public class TestSegmentedRaftLog extends BaseTest {
     }
     Assertions.assertSame(LifeCycle.State.PAUSED, sm.getLifeCycleState());
     Assertions.assertInstanceOf(TimeoutIOException.class, ex.getCause());
+  }
+
+  @Test
+  public void testFirstLogEntryShouldWaitForFlush() throws Exception {
+    RaftServerConfigKeys.Log.setAsyncFlushEnabled(properties, true);
+    RaftServerConfigKeys.Log.setForceSyncNum(properties, 1);
+    RaftServerConfigKeys.Log.StateMachineData.setSync(properties, false);
+
+    final StateMachine sm = mock(StateMachine.class);
+    final StateMachine.DataApi data = mock(StateMachine.DataApi.class);
+    final CompletableFuture<Void> flush0 = new CompletableFuture<>();
+    final CompletableFuture<Void> flush1 = new CompletableFuture<>();
+    when(sm.data()).thenReturn(data);
+    // Each async log flush waits for its corresponding state machine flush.
+    when(data.flush(0L)).thenReturn(flush0);
+    when(data.flush(1L)).thenReturn(flush1);
+
+    try (SegmentedRaftLog raftLog = SegmentedRaftLog.newBuilder()
+        .setMemberId(MEMBER_ID)
+        .setStateMachine(sm)
+        .setStorage(storage)
+        .setProperties(properties)
+        .build()) {
+      raftLog.open(RaftLog.INVALID_LOG_INDEX, null);
+
+      try {
+        // Neither entry carries state machine data, so the worker skips data.write() but still calls data.flush().
+        final CompletableFuture<Long> f0 = raftLog.appendEntry(prepareLogEntry(0, 0, null, false));
+        final CompletableFuture<Long> f1 = raftLog.appendEntry(prepareLogEntry(0, 1, null, false));
+
+        // A call to flush(1) confirms that the worker has already called done() for entry 0.
+        verify(data, timeout(5000)).flush(1L);
+        assertEquals(RaftLog.INVALID_LOG_INDEX, raftLog.getFlushIndex());
+        assertFalse(f0.isDone(), "The first log entry should not complete before flush");
+
+        flush0.complete(null);
+        assertEquals(0L, f0.get(5, TimeUnit.SECONDS));
+        assertEquals(0L, raftLog.getFlushIndex());
+
+        flush1.complete(null);
+        assertEquals(1L, f1.get(5, TimeUnit.SECONDS));
+        assertEquals(1L, raftLog.getFlushIndex());
+      } finally {
+        flush0.complete(null);
+        flush1.complete(null);
+      }
+    }
   }
 
   @Test

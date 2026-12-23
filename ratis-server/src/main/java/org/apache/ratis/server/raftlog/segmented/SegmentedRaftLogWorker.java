@@ -118,7 +118,7 @@ class SegmentedRaftLogWorker {
 
   static class WriteLogTasks {
     private final Queue<WriteLog> q = new LinkedList<>();
-    private volatile long index;
+    private volatile long index = RaftLog.INVALID_LOG_INDEX;
 
     void offerOrCompleteFuture(WriteLog writeLog) {
       if (writeLog.getEndIndex() <= index || !offer(writeLog)) {
