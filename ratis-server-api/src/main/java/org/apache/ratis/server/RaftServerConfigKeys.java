@@ -296,7 +296,10 @@ public interface RaftServerConfigKeys {
         /** ReadIndex returns leader's commitIndex (see Raft Paper section 6.4). */
         COMMIT_INDEX,
 
-        /** ReadIndex returns leader's appliedIndex to reduce the ReadIndex latency. */
+        /**
+         * ReadIndex returns leader's appliedIndex, i.e. the index of the last log entry submitted to the state machine,
+         * to reduce the ReadIndex latency.
+         */
         APPLIED_INDEX,
 
         /** ReadIndex returns leader's repliedIndex, the index of the last replied request. */

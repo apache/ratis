@@ -526,6 +526,10 @@ class ServerState {
     return getStateMachineUpdater().getLastAppliedIndex();
   }
 
+  long getSubmittedApplyIndex() {
+    return getStateMachineUpdater().getSubmittedApplyIndex();
+  }
+
   boolean containsTermIndex(TermIndex ti) {
     Objects.requireNonNull(ti, "ti == null");
 

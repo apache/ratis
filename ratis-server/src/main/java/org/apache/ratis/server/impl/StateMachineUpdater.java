@@ -276,9 +276,10 @@ class StateMachineUpdater implements Runnable {
           LOG.debug("{}: applying nextIndex={}", this, nextIndex);
         }
 
-        final CompletableFuture<?> f = server.applyLogToStateMachine(next);
+        // Increment before applying so that the submitted index covers the entry while it is being applied.
         final long incremented = submittedApplyIndex.incrementAndGet(debugIndexChange);
         Preconditions.assertSame(nextIndex, incremented, "nextIndex");
+        final CompletableFuture<?> f = server.applyLogToStateMachine(next);
         applyLogFutures = applyLogFutures.runAfterBoth(f, () -> notifyAppliedIndex(incremented));
       } else {
         LOG.debug("{}: logEntry {} is null. There may be snapshot to load. state:{}",
@@ -371,6 +372,11 @@ class StateMachineUpdater implements Runnable {
 
   void setRemoving() {
     this.isRemoving = true;
+  }
+
+  /** @return the index of the last log entry submitted to the state machine; the apply may still be in progress. */
+  long getSubmittedApplyIndex() {
+    return submittedApplyIndex.get();
   }
 
   long getLastAppliedIndex() {
