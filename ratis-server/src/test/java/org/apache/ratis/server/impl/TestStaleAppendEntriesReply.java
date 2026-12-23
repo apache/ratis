@@ -22,7 +22,6 @@ import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto;
 import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto.AppendResult;
 import org.apache.ratis.proto.RaftProtos.AppendEntriesRequestProto;
-import org.apache.ratis.proto.RaftProtos.LogEntryProto;
 import org.apache.ratis.proto.RaftProtos.RaftGroupIdProto;
 import org.apache.ratis.proto.RaftProtos.RaftRpcRequestProto;
 import org.apache.ratis.protocol.RaftGroup;
@@ -34,6 +33,7 @@ import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerRpc;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.server.protocol.RaftServerProtocol.Op;
+import org.apache.ratis.server.raftlog.LogProtoUtils;
 import org.apache.ratis.server.storage.RaftStorage;
 import org.apache.ratis.statemachine.impl.BaseStateMachine;
 import org.apache.ratis.util.CodeInjectionForTesting;
@@ -42,6 +42,9 @@ import org.apache.ratis.util.TimeDuration;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 
 import java.io.File;
@@ -54,16 +57,32 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * RATIS-2644: a follower that grants a higher-term vote while an old leader's
- * append is still in flight must reply NOT_LEADER (with its current term)
- * instead of a stale SUCCESS when the append eventually completes.
- */
+/** Verify AppendEntries replies when the follower's term changes. */
 public class TestStaleAppendEntriesReply extends BaseTest {
   private static final RaftPeerId LEADER = RaftPeerId.valueOf("s1");
   private static final RaftPeerId FOLLOWER = RaftPeerId.valueOf("s2");
   private static final RaftPeerId CANDIDATE = RaftPeerId.valueOf("s3");
 
+  @ParameterizedTest
+  @EnumSource(value = AppendResult.class, names = {"SUCCESS", "INCONSISTENCY"})
+  @Timeout(60)
+  public void appendEntriesRepliesWithNewTerm(AppendResult expected, @TempDir File storageVolume) throws Exception {
+    final RaftGroup group = RaftGroup.valueOf(RaftGroupId.randomId(), peer(LEADER), peer(FOLLOWER));
+    try (RaftServerImpl follower = newServer(group, storageVolume)) {
+      follower.start();
+      final long leaderTerm = follower.getState().getCurrentTerm() + 1;
+      // The empty follower recognizes the new leader even if the previous entry is missing.
+      final AppendEntriesRequestProto request = expected == AppendResult.SUCCESS
+          ? appendEntries(group, leaderTerm, 0, 0)
+          : appendEntries(group, leaderTerm, 0, 1, TermIndex.valueOf(leaderTerm, 0));
+      final AppendEntriesReplyProto reply = follower.appendEntries(request);
+      Assertions.assertEquals(expected, reply.getResult());
+      Assertions.assertEquals(leaderTerm, follower.getState().getCurrentTerm());
+      Assertions.assertEquals(leaderTerm, reply.getTerm());
+    }
+  }
+
+  /** RATIS-2644: a higher-term vote during an append must prevent a stale SUCCESS reply. */
   @Test
   @Timeout(60)
   public void appendEntriesRepliesNotLeaderAfterHigherTermVote() throws Exception {
@@ -176,7 +195,7 @@ public class TestStaleAppendEntriesReply extends BaseTest {
             .build())
         .setLeaderTerm(term)
         .setLeaderCommit(0)
-        .addEntries(LogEntryProto.newBuilder().setTerm(term).setIndex(index).build());
+        .addEntries(LogProtoUtils.toLogEntryProto(0, term, index));
     if (previous != null) {
       b.setPreviousLog(previous.toProto());
     }
