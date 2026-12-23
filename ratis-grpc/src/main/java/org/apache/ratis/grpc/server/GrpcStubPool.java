@@ -40,6 +40,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 final class GrpcStubPool<S extends AbstractStub<S>> {
   public static final Logger LOG = LoggerFactory.getLogger(GrpcStubPool.class);
@@ -73,11 +74,9 @@ final class GrpcStubPool<S extends AbstractStub<S>> {
     private final TimeDuration shutdownGracefulTimeout;
     private final TimeDuration shutdownForcefulTimeout;
 
-    @SuppressWarnings("checkstyle:ParameterNumber")
-    Stub(String address, boolean proxyEnabled, SslContext sslContext, Function<ManagedChannel, S> stubFactory,
-        int maxInflight,
-        EventLoopGroup eventLoopGroup, TimeDuration shutdownGracefulTimeout, TimeDuration shutdownForcefulTimeout) {
-      this.ch = buildManagedChannel(address, proxyEnabled, sslContext, eventLoopGroup);
+    Stub(ManagedChannel ch, Function<ManagedChannel, S> stubFactory, int maxInflight,
+        TimeDuration shutdownGracefulTimeout, TimeDuration shutdownForcefulTimeout) {
+      this.ch = ch;
       this.stub = stubFactory.apply(ch);
       this.permits = new Semaphore(maxInflight);
       this.shutdownGracefulTimeout = shutdownGracefulTimeout;
@@ -99,17 +98,14 @@ final class GrpcStubPool<S extends AbstractStub<S>> {
 
   private final List<MemoizedSupplier<Stub<S>>> pool;
 
-  @SuppressWarnings("checkstyle:ParameterNumber")
-  GrpcStubPool(int connections, String address, boolean proxyEnabled, SslContext sslContext,
-               Function<ManagedChannel, S> stubFactory,
-               int maxInflightPerConn, EventLoopGroup eventLoopGroup,
-               TimeDuration shutdownGracefulTimeout, TimeDuration shutdownForcefulTimeout) {
+  GrpcStubPool(int connections, Supplier<ManagedChannel> channelFactory,
+      Function<ManagedChannel, S> stubFactory, int maxInflightPerConn,
+      TimeDuration shutdownGracefulTimeout, TimeDuration shutdownForcefulTimeout) {
     Preconditions.assertTrue(connections > 1, "connections must be > 1");
     final List<MemoizedSupplier<Stub<S>>> tmpPool = new ArrayList<>(connections);
     for (int i = 0; i < connections; i++) {
-      tmpPool.add(MemoizedSupplier.valueOf(() -> new Stub<>(address, proxyEnabled, sslContext, stubFactory,
-          maxInflightPerConn,
-          eventLoopGroup, shutdownGracefulTimeout, shutdownForcefulTimeout)));
+      tmpPool.add(MemoizedSupplier.valueOf(() -> new Stub<>(channelFactory.get(), stubFactory,
+          maxInflightPerConn, shutdownGracefulTimeout, shutdownForcefulTimeout)));
     }
     this.pool = Collections.unmodifiableList(tmpPool);
   }

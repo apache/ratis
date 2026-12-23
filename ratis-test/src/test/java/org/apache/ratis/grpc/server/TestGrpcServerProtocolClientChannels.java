@@ -25,12 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import org.apache.ratis.BaseTest;
+import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.grpc.GrpcConfigKeys;
 import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
-import org.apache.ratis.util.TimeDuration;
 import org.junit.jupiter.api.Test;
 
 /** Tests the appendEntries channels of {@link GrpcServerProtocolClient}; channels connect lazily, no server needed. */
@@ -38,10 +37,9 @@ public class TestGrpcServerProtocolClientChannels extends BaseTest {
   private static final RaftPeer PEER = RaftPeer.newBuilder().setId("s1").setAddress("localhost:1").build();
 
   private static GrpcServerProtocolClient newClient(int appendEntriesConnections) {
-    return new GrpcServerProtocolClient(PEER, false, 1, appendEntriesConnections, 1 << 20,
-        TimeDuration.valueOf(3, TimeUnit.SECONDS), null, true, null,
-        GrpcConfigKeys.CHANNEL_SHUTDOWN_GRACEFUL_TIMEOUT_DEFAULT,
-        GrpcConfigKeys.CHANNEL_SHUTDOWN_FORCEFUL_TIMEOUT_DEFAULT);
+    final RaftProperties properties = new RaftProperties();
+    GrpcConfigKeys.Server.setLogAppenderConnections(properties, appendEntriesConnections);
+    return new GrpcServerProtocolClient(PEER, properties, null, null);
   }
 
   @Test

@@ -17,10 +17,13 @@
  */
 package org.apache.ratis.grpc.server;
 
+import org.apache.ratis.conf.RaftProperties;
+import org.apache.ratis.grpc.GrpcConfigKeys;
 import org.apache.ratis.grpc.GrpcUtil;
 import org.apache.ratis.util.NettyUtils;
 import org.apache.ratis.grpc.util.StreamObserverWithTimeout;
 import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.util.ServerStringUtils;
 import org.apache.ratis.thirdparty.io.grpc.ManagedChannel;
 import org.apache.ratis.thirdparty.io.grpc.netty.NegotiationType;
@@ -68,18 +71,20 @@ class GrpcServerProtocolClient implements Closeable {
   private final EventLoopGroup eventLoopGroup;
   private final boolean proxyEnabled;
 
-  @SuppressWarnings("checkstyle:ParameterNumber")
-  GrpcServerProtocolClient(RaftPeer target, boolean proxyEnabled,
-      int connections, int appendEntriesConnections, int flowControlWindow,
-      TimeDuration requestTimeout, SslContext sslContext, boolean separateHBChannel,
-      EventLoopGroup eventLoopGroup, TimeDuration channelShutdownGracefulTimeout,
-      TimeDuration channelShutdownForcefulTimeout) {
+  GrpcServerProtocolClient(RaftPeer target, RaftProperties properties,
+      SslContext sslContext, EventLoopGroup eventLoopGroup) {
     raftPeerId = target.getId();
     LOG.info("Build channel for {}", target);
     this.eventLoopGroup = eventLoopGroup;
-    this.proxyEnabled = proxyEnabled;
-    this.channelShutdownGracefulTimeout = channelShutdownGracefulTimeout;
-    this.channelShutdownForcefulTimeout = channelShutdownForcefulTimeout;
+    this.proxyEnabled = GrpcConfigKeys.proxyEnabled(properties, LOG::info);
+    this.requestTimeoutDuration = RaftServerConfigKeys.Rpc.requestTimeout(properties);
+    this.channelShutdownGracefulTimeout = GrpcConfigKeys.Server.channelShutdownGracefulTimeout(properties);
+    this.channelShutdownForcefulTimeout = GrpcConfigKeys.Server.channelShutdownForcefulTimeout(properties);
+
+    final int flowControlWindow = GrpcConfigKeys.flowControlWindow(properties, LOG::info).getSizeInt();
+    final int appendEntriesConnections = GrpcConfigKeys.Server.logAppenderConnections(properties);
+    final boolean separateHBChannel = GrpcConfigKeys.Server.heartbeatChannel(properties);
+    final int connections = GrpcConfigKeys.Server.stubPoolSize(properties);
     channel = buildChannel(target, flowControlWindow, sslContext);
     blockingStub = RaftServerProtocolServiceGrpc.newBlockingStub(channel);
     asyncStub = RaftServerProtocolServiceGrpc.newStub(channel);
@@ -104,15 +109,15 @@ class GrpcServerProtocolClient implements Closeable {
     } else {
       hbAsyncStub = null;
     }
-    requestTimeoutDuration = requestTimeout;
     this.pool = connections == 1? null : newGrpcStubPool(target.getAddress(), sslContext, connections);
     this.allChannels = Collections.unmodifiableList(all);
   }
 
-  GrpcStubPool<RaftServerProtocolServiceStub> newGrpcStubPool(String address, SslContext sslContext, int connections) {
-    return new GrpcStubPool<>(connections, address, proxyEnabled, sslContext, RaftServerProtocolServiceGrpc::newStub,
-        16,
-        eventLoopGroup, channelShutdownGracefulTimeout, channelShutdownForcefulTimeout);
+  private GrpcStubPool<RaftServerProtocolServiceStub> newGrpcStubPool(
+      String address, SslContext sslContext, int connections) {
+    return new GrpcStubPool<>(connections,
+        () -> GrpcStubPool.buildManagedChannel(address, proxyEnabled, sslContext, eventLoopGroup),
+        RaftServerProtocolServiceGrpc::newStub, 16, channelShutdownGracefulTimeout, channelShutdownForcefulTimeout);
   }
 
   private ManagedChannel buildChannel(RaftPeer target, int flowControlWindow, SslContext sslContext) {
