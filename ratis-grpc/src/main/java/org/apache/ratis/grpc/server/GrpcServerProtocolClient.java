@@ -76,12 +76,12 @@ class GrpcServerProtocolClient implements Closeable {
     raftPeerId = target.getId();
     LOG.info("Build channel for {}", target);
     this.eventLoopGroup = eventLoopGroup;
-    this.proxyEnabled = GrpcConfigKeys.proxyEnabled(properties, LOG::debug);
+    this.proxyEnabled = GrpcConfigKeys.proxyEnabled(properties, LOG::info);
     this.requestTimeoutDuration = RaftServerConfigKeys.Rpc.requestTimeout(properties);
     this.channelShutdownGracefulTimeout = GrpcConfigKeys.Server.channelShutdownGracefulTimeout(properties);
     this.channelShutdownForcefulTimeout = GrpcConfigKeys.Server.channelShutdownForcefulTimeout(properties);
 
-    final int flowControlWindow = GrpcConfigKeys.flowControlWindow(properties, LOG::debug).getSizeInt();
+    final int flowControlWindow = GrpcConfigKeys.flowControlWindow(properties, LOG::info).getSizeInt();
     final int appendEntriesConnections = GrpcConfigKeys.Server.logAppenderConnections(properties);
     final boolean separateHBChannel = GrpcConfigKeys.Server.heartbeatChannel(properties);
     final int connections = GrpcConfigKeys.Server.stubPoolSize(properties);
