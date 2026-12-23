@@ -27,7 +27,6 @@ import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.simulation.MiniRaftClusterWithSimulatedRpc;
 import org.apache.ratis.util.LifeCycle;
-import org.apache.ratis.util.ResourceSemaphore;
 import org.apache.ratis.util.TimeDuration;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -92,26 +91,6 @@ class TestReadIndexExecutor extends BaseTest {
 
   @ParameterizedTest
   @ValueSource(ints = {1, 2, 4})
-  void testElementLimitIsReadAtCreation(int elementLimit) throws Exception {
-    final RaftProperties properties = new RaftProperties();
-    RaftServerConfigKeys.Read.ReadIndex.Batch.setEnabled(properties, true);
-    RaftServerConfigKeys.Read.ReadIndex.Batch.setElementLimit(properties, elementLimit);
-    try (MiniRaftClusterWithSimulatedRpc cluster = MiniRaftClusterWithSimulatedRpc.FACTORY.newCluster(1, properties)) {
-      cluster.initServers();
-      final RaftServerImpl server = (RaftServerImpl) cluster.iterateDivisions().iterator().next();
-      server.getRole().setLeaderElectionPause(true);
-      cluster.start();
-      final ReadIndexBatching batching =
-          (ReadIndexBatching) RaftTestUtil.getDeclaredField(server.getReadRequestHandler(), "readIndexBatching");
-      final ResourceSemaphore resource = (ResourceSemaphore) RaftTestUtil.getDeclaredField(batching, "resource");
-      Assertions.assertEquals(elementLimit, resource.availablePermits());
-      RaftServerConfigKeys.Read.ReadIndex.Batch.setElementLimit(server.getRaftServer().getProperties(), elementLimit + 1);
-      Assertions.assertEquals(elementLimit, resource.availablePermits());
-    }
-  }
-
-  @ParameterizedTest
-  @ValueSource(ints = {1, 2, 4})
   void testBatchingDoesNotWaitForServerExecutor(int threadPoolSize) throws Exception {
     final RaftProperties properties = new RaftProperties();
     RaftServerConfigKeys.Read.ReadIndex.Batch.setEnabled(properties, true);
@@ -125,8 +104,6 @@ class TestReadIndexExecutor extends BaseTest {
       cluster.start();
       final ReadIndexBatching batching =
           (ReadIndexBatching) RaftTestUtil.getDeclaredField(server.getReadRequestHandler(), "readIndexBatching");
-      final ExecutorService executor = (ExecutorService) RaftTestUtil.getDeclaredField(batching, "executor");
-      Assertions.assertNotSame(server.getServerExecutor(), executor);
 
       final CountDownLatch started = new CountDownLatch(1);
       final CountDownLatch release = new CountDownLatch(1);

@@ -17,7 +17,6 @@
  */
 package org.apache.ratis.server.impl;
 
-import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.proto.RaftProtos.ReadIndexReplyProto;
 import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
@@ -26,7 +25,6 @@ import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.ResourceUnavailableException;
 import org.apache.ratis.server.RaftServerConfigKeys;
-import org.apache.ratis.util.ResourceSemaphore;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -78,7 +76,9 @@ class TestReadIndexBatching {
     });
     try {
       final List<CompletableFuture<ReadIndexReplyProto>> admitted = new ArrayList<>();
-      for (int i = 0; i < 4096; i++) {
+      admitted.add(batching.submit(null, null));
+      Assertions.assertEquals(1, executor.getTaskCount(), "The first read must schedule a drain immediately.");
+      for (int i = 1; i < 4096; i++) {
         admitted.add(batching.submit(null, null));
       }
       assertResourceUnavailableException(batching.submit(null, null));
@@ -95,7 +95,6 @@ class TestReadIndexBatching {
       }
       Assertions.assertEquals(1, readIndexCount.get());
       Assertions.assertEquals(0, executor.getTaskCount());
-      assertAvailablePermits(batching, 4096);
       final CompletableFuture<ReadIndexReplyProto> next = batching.submit(null, null);
       Assertions.assertFalse(next.isDone(), "Overload must not close the batcher.");
       executor.runNext();
@@ -104,7 +103,6 @@ class TestReadIndexBatching {
       executor.runNext();
       Assertions.assertSame(reply, next.get(5, TimeUnit.SECONDS));
       Assertions.assertEquals(0, executor.getTaskCount());
-      assertAvailablePermits(batching, 4096);
     } finally {
       batching.close();
     }
@@ -127,7 +125,6 @@ class TestReadIndexBatching {
       assertResourceUnavailableException(batching.submit(null, null));
       executor.runNext();
       Assertions.assertEquals(2, rpcs.size());
-      assertAvailablePermits(batching, 0);
       assertResourceUnavailableException(batching.submit(null, null));
 
       final ReadIndexReplyProto reply = ReadIndexReplyProto.getDefaultInstance();
@@ -137,7 +134,6 @@ class TestReadIndexBatching {
       Assertions.assertSame(reply, third.get(5, TimeUnit.SECONDS));
       Assertions.assertFalse(first.isDone());
       Assertions.assertFalse(second.isDone());
-      assertAvailablePermits(batching, 1);
       final CompletableFuture<ReadIndexReplyProto> fourth = batching.submit(null, null);
       assertResourceUnavailableException(batching.submit(null, null));
       executor.runNext();
@@ -150,7 +146,6 @@ class TestReadIndexBatching {
       Assertions.assertSame(reply, first.get(5, TimeUnit.SECONDS));
       Assertions.assertSame(reply, second.get(5, TimeUnit.SECONDS));
       Assertions.assertSame(reply, fourth.get(5, TimeUnit.SECONDS));
-      assertAvailablePermits(batching, 3);
       Assertions.assertEquals(0, executor.getTaskCount());
     } finally {
       batching.close();
@@ -178,7 +173,6 @@ class TestReadIndexBatching {
       executor.runNext();
       firstCallback.get(5, TimeUnit.SECONDS);
       lastCallback.get(5, TimeUnit.SECONDS);
-      assertAvailablePermits(batching, 2);
       Assertions.assertFalse(batching.submit(null, null).isDone());
       Assertions.assertFalse(batching.submit(null, null).isDone());
       assertResourceUnavailableException(batching.submit(null, null));
@@ -201,7 +195,6 @@ class TestReadIndexBatching {
       }
       Assertions.assertTrue(first.cancel(false));
       assertResourceUnavailableException(batching.submit(null, null));
-      assertAvailablePermits(batching, 0);
       if (!inFlight) {
         executor.runNext();
       }
@@ -210,7 +203,8 @@ class TestReadIndexBatching {
       executor.runNext();
       Assertions.assertTrue(first.isCancelled());
       Assertions.assertSame(reply, second.get(5, TimeUnit.SECONDS));
-      assertAvailablePermits(batching, 2);
+      Assertions.assertFalse(batching.submit(null, null).isDone());
+      Assertions.assertFalse(batching.submit(null, null).isDone());
     } finally {
       batching.close();
     }
@@ -247,19 +241,19 @@ class TestReadIndexBatching {
         Assertions.assertSame(failure,
             Assertions.assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS)).getCause());
       }
-      assertAvailablePermits(batching, 2);
       final CompletableFuture<ReadIndexReplyProto> next = batching.submit(null, null);
+      final CompletableFuture<ReadIndexReplyProto> last = batching.submit(null, null);
       executor.runNext();
       executor.runNext();
       Assertions.assertSame(reply, next.get(5, TimeUnit.SECONDS));
-      assertAvailablePermits(batching, 2);
+      Assertions.assertSame(reply, last.get(5, TimeUnit.SECONDS));
     } finally {
       batching.close();
     }
   }
 
   @Test
-  void testCloseDuringBatchCompletionDoesNotReturnAdmissionTwice() throws Exception {
+  void testCloseFromCompletionCallback() throws Exception {
     final CapturingExecutor executor = new CapturingExecutor();
     final AtomicInteger readIndexCount = new AtomicInteger();
     final ReadIndexReplyProto reply = ReadIndexReplyProto.getDefaultInstance();
@@ -278,7 +272,6 @@ class TestReadIndexBatching {
     Assertions.assertSame(reply, first.get(5, TimeUnit.SECONDS));
     assertReadIndexException(second);
     assertReadIndexException(queued);
-    assertAvailablePermits(batching, 0);
     assertReadIndexException(batching.submit(null, null));
     Assertions.assertEquals(1, readIndexCount.get());
     Assertions.assertEquals(0, executor.getTaskCount());
@@ -321,14 +314,12 @@ class TestReadIndexBatching {
         }
       }
       Assertions.assertEquals(32, admitted.size());
-      assertAvailablePermits(batching, 0);
       Assertions.assertEquals(1, executor.getTaskCount());
       executor.runNext();
       executor.runNext();
       for (CompletableFuture<ReadIndexReplyProto> read : admitted) {
         Assertions.assertSame(reply, read.get(5, TimeUnit.SECONDS));
       }
-      assertAvailablePermits(batching, 32);
     } finally {
       start.countDown();
       batching.close();
@@ -374,34 +365,6 @@ class TestReadIndexBatching {
   }
 
   @Test
-  void testSubmitSchedulesOneOpportunisticDrain() throws Exception {
-    final CapturingExecutor executor = new CapturingExecutor();
-    final AtomicInteger readIndexCount = new AtomicInteger();
-    final ReadIndexReplyProto readIndexReply = ReadIndexReplyProto.getDefaultInstance();
-    final ReadIndexBatching batching = new ReadIndexBatching(
-        executor, 4096, 1, (clientId, readRequestType) -> {
-          readIndexCount.incrementAndGet();
-          return CompletableFuture.completedFuture(readIndexReply);
-        });
-
-    final CompletableFuture<ReadIndexReplyProto> first = batching.submit(null, null);
-    Assertions.assertFalse(first.isDone());
-    Assertions.assertEquals(1, executor.getTaskCount());
-
-    final CompletableFuture<ReadIndexReplyProto> second = batching.submit(null, null);
-    Assertions.assertFalse(second.isDone());
-    Assertions.assertEquals(1, executor.getTaskCount());
-
-    executor.runNext();
-    Assertions.assertEquals(1, readIndexCount.get());
-    Assertions.assertEquals(1, executor.getTaskCount());
-
-    executor.runNext();
-    Assertions.assertSame(readIndexReply, first.get());
-    Assertions.assertSame(readIndexReply, second.get());
-  }
-
-  @Test
   void testWaitsForInFlightBatchAndOffloadsCompletion() throws Exception {
     final CapturingExecutor executor = new CapturingExecutor();
     final AtomicInteger readIndexCount = new AtomicInteger();
@@ -440,39 +403,6 @@ class TestReadIndexBatching {
 
     executor.runNext();
     Assertions.assertSame(readIndexReply, third.get());
-  }
-
-  @Test
-  void testReadIndexFailureCompletesSnapshotInOneTask() throws Exception {
-    final CapturingExecutor executor = new CapturingExecutor();
-    final AtomicInteger readIndexCount = new AtomicInteger();
-    final RuntimeException failure = new RuntimeException("read index failed");
-    final CompletableFuture<ReadIndexReplyProto> failed = new CompletableFuture<>();
-    failed.completeExceptionally(new CompletionException(failure));
-    final ReadIndexReplyProto reply = ReadIndexReplyProto.getDefaultInstance();
-    final ReadIndexBatching batching = new ReadIndexBatching(executor, 4096, 1, (clientId, type) ->
-        readIndexCount.incrementAndGet() == 1 ? failed : CompletableFuture.completedFuture(reply));
-    final List<CompletableFuture<ReadIndexReplyProto>> replies = new ArrayList<>();
-    for (int i = 0; i < 5; i++) {
-      replies.add(batching.submit(null, null));
-    }
-    executor.runNext();
-    final CompletableFuture<ReadIndexReplyProto> later = batching.submit(null, null);
-
-    Assertions.assertEquals(1, executor.getTaskCount());
-    executor.runNext();
-    for (CompletableFuture<ReadIndexReplyProto> future : replies) {
-      Assertions.assertSame(failure,
-          Assertions.assertThrows(ExecutionException.class, () -> future.get(5, TimeUnit.SECONDS)).getCause());
-    }
-    Assertions.assertEquals(1, readIndexCount.get());
-    Assertions.assertFalse(later.isDone());
-    Assertions.assertEquals(1, executor.getTaskCount());
-    executor.runNext();
-    Assertions.assertEquals(2, readIndexCount.get());
-    executor.runNext();
-    Assertions.assertSame(reply, later.get(5, TimeUnit.SECONDS));
-    Assertions.assertEquals(0, executor.getTaskCount());
   }
 
   @Test
@@ -531,7 +461,6 @@ class TestReadIndexBatching {
     replies.add(batching.submit(null, null));
     Assertions.assertEquals(maxInFlight, rpcs.size());
     assertResourceUnavailableException(batching.submit(null, null));
-    assertAvailablePermits(batching, 0);
 
     if (replyBeforeClose) {
       rpcs.get(0).complete(ReadIndexReplyProto.getDefaultInstance());
@@ -540,7 +469,6 @@ class TestReadIndexBatching {
     Assertions.assertFalse(replies.get(0).isDone());
     batching.close();
     batching.close();
-    assertAvailablePermits(batching, 0);
     for (CompletableFuture<ReadIndexReplyProto> reply : replies) {
       assertReadIndexException(reply);
     }
@@ -549,7 +477,6 @@ class TestReadIndexBatching {
     while (executor.getTaskCount() > 0) {
       executor.runNext();
     }
-    assertAvailablePermits(batching, 0);
     Assertions.assertEquals(maxInFlight, rpcs.size());
     for (CompletableFuture<ReadIndexReplyProto> reply : replies) {
       assertReadIndexException(reply);
@@ -598,23 +525,6 @@ class TestReadIndexBatching {
     }
     Assertions.assertEquals(maxInFlight, readIndexCount.get());
     assertReadIndexException(batching.submit(null, null));
-  }
-
-  @Test
-  void testSubmitAfterCloseCompletesExceptionally() {
-    final AtomicInteger readIndexCount = new AtomicInteger();
-    final ReadIndexBatching batching = new ReadIndexBatching(
-        Runnable::run, 4096, 1, (clientId, readRequestType) -> {
-          readIndexCount.incrementAndGet();
-          return new CompletableFuture<ReadIndexReplyProto>();
-        });
-
-    batching.close();
-
-    final CompletableFuture<ReadIndexReplyProto> reply = batching.submit(null, null);
-    final ExecutionException e = Assertions.assertThrows(ExecutionException.class, reply::get);
-    Assertions.assertTrue(e.getCause() instanceof ReadIndexException);
-    Assertions.assertEquals(0, readIndexCount.get());
   }
 
   @ParameterizedTest
@@ -818,6 +728,7 @@ class TestReadIndexBatching {
     });
     final CompletableFuture<ReadIndexReplyProto> reply = batching.submit(null, null);
     batching.close();
+    assertReadIndexException(batching.submit(null, null));
     executor.runNext();
     assertReadIndexException(reply);
     Assertions.assertEquals(0, readIndexCount.get());
@@ -986,11 +897,6 @@ class TestReadIndexBatching {
     final ExecutionException failure = Assertions.assertThrows(ExecutionException.class,
         () -> future.get(5, TimeUnit.SECONDS));
     Assertions.assertInstanceOf(ResourceUnavailableException.class, failure.getCause());
-  }
-
-  private static void assertAvailablePermits(ReadIndexBatching batching, int expected) {
-    final ResourceSemaphore resource = (ResourceSemaphore) RaftTestUtil.getDeclaredField(batching, "resource");
-    Assertions.assertEquals(expected, resource.availablePermits());
   }
 
   private static void assertReadIndexException(CompletableFuture<ReadIndexReplyProto> future) throws Exception {

@@ -146,31 +146,6 @@ class TestReadIndexRouting {
     Assertions.assertSame(answer, next.get(5, TimeUnit.SECONDS));
   }
 
-  @Test
-  void testReadAfterWriteStillBypassesExhaustedAdmission() throws Exception {
-    final Routing routing = new Routing(RaftClientRequest.readRequestType().getRead(), 1);
-    when(routing.role.getCurrentRole()).thenReturn(RaftPeerRole.FOLLOWER);
-    final CompletableFuture<ReadIndexReplyProto> first = routing.send("sendReadIndexAsync");
-    final CompletableFuture<ReadIndexReplyProto> rejected = routing.send("sendReadIndexAsync");
-    final ExecutionException failure = Assertions.assertThrows(ExecutionException.class,
-        () -> rejected.get(5, TimeUnit.SECONDS));
-    Assertions.assertInstanceOf(ResourceUnavailableException.class, failure.getCause());
-
-    final Method send = ReadRequestHandler.class.getDeclaredMethod(
-        "sendReadIndexAsync", ClientId.class, ReadRequestTypeProto.class);
-    send.setAccessible(true);
-    @SuppressWarnings("unchecked")
-    final CompletableFuture<ReadIndexReplyProto> bypass = (CompletableFuture<ReadIndexReplyProto>) send.invoke(
-        routing.handler, routing.clientId, RaftClientRequest.readAfterWriteConsistentRequestType().getRead());
-    Assertions.assertEquals(10, bypass.get(5, TimeUnit.SECONDS).getReadIndex());
-    verify(routing.rpc).readIndexAsync(any());
-    Assertions.assertFalse(first.isDone());
-    while (!routing.tasks.isEmpty()) {
-      routing.tasks.remove().run();
-    }
-    Assertions.assertEquals(10, first.get(5, TimeUnit.SECONDS).getReadIndex());
-  }
-
   @ParameterizedTest
   @EnumSource(value = RaftPeerRole.class, names = {"FOLLOWER", "CANDIDATE", "LISTENER"})
   void testOnlyFollowersAreBatched(RaftPeerRole currentRole) throws Exception {
@@ -189,19 +164,26 @@ class TestReadIndexRouting {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void testReadAfterWriteBypassesBatching(boolean global) throws Exception {
+  void testReadAfterWriteBypassesFullBatch(boolean global) throws Exception {
     final ReadRequestTypeProto readRequestType = RaftClientRequest.readAfterWriteConsistentRequestType().getRead()
         .toBuilder().setGlobal(global).build();
-    final Routing routing = new Routing(readRequestType);
+    final Routing routing = new Routing(RaftClientRequest.readRequestType().getRead(), 1);
     when(routing.role.getCurrentRole()).thenReturn(RaftPeerRole.FOLLOWER);
+    final CompletableFuture<ReadIndexReplyProto> queued = routing.send("sendReadIndexAsync");
 
-    Assertions.assertEquals(10, routing.send("sendReadIndexAsync").get(5, TimeUnit.SECONDS).getReadIndex());
-    Assertions.assertTrue(routing.tasks.isEmpty());
+    final CompletableFuture<ReadIndexReplyProto> bypass =
+        routing.send("sendReadIndexAsync", routing.clientId, readRequestType);
+    Assertions.assertEquals(10, bypass.get(5, TimeUnit.SECONDS).getReadIndex());
+    Assertions.assertFalse(queued.isDone());
     final ArgumentCaptor<ReadIndexRequestProto> request = ArgumentCaptor.forClass(ReadIndexRequestProto.class);
     verify(routing.rpc).readIndexAsync(request.capture());
     Assertions.assertEquals(routing.clientId.toByteString(),
         request.getValue().getClientRequest().getRpcRequest().getRequestorId());
     Assertions.assertEquals(readRequestType, request.getValue().getClientRequest().getRead());
+    while (!routing.tasks.isEmpty()) {
+      routing.tasks.remove().run();
+    }
+    Assertions.assertEquals(10, queued.get(5, TimeUnit.SECONDS).getReadIndex());
   }
 
   @ParameterizedTest
@@ -293,11 +275,7 @@ class TestReadIndexRouting {
     private final ReadRequestHandler handler;
 
     Routing() throws Exception {
-      this(RaftClientRequest.readRequestType().getRead());
-    }
-
-    Routing(ReadRequestTypeProto readRequestType) throws Exception {
-      this(readRequestType, 4096);
+      this(RaftClientRequest.readRequestType().getRead(), 4096);
     }
 
     Routing(ReadRequestTypeProto readRequestType, int elementLimit) throws Exception {
