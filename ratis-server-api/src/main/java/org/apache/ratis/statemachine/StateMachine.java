@@ -543,23 +543,19 @@ public interface StateMachine extends Closeable {
 
   /**
    * Query the state machine. The request must be read-only.
-   * For {@code APPLIED_INDEX} and {@code REPLIED_INDEX} reads, {@link #getLastAppliedTermIndex()} must cover
-   * all state changes observed by the query before its returned future completes successfully.
    */
   CompletableFuture<Message> query(Message request);
 
   /**
-   * Query the state machine, provided minIndex &lt;= commit index.
+   * Query the state machine only after all the transactions with {@code index <= minIndex} are applied.
    * The request must be read-only.
-   * Since the commit index of this server may lag behind the Raft service,
-   * the returned result may possibly be stale.
-   *
+   * Since the applied index of this server may lag behind the Raft service,
+   * the returned result may be stale.
+   * <p>
    * When minIndex > {@link #getLastAppliedTermIndex()},
    * the state machine may choose to either
    * (1) return exceptionally, or
-   * (2) wait until minIndex &lt;= {@link #getLastAppliedTermIndex()} before running the query.
-   * A successful query must read state that includes application through minIndex. Updating the applied term-index
-   * before changing the state is not sufficient; coordinate the query with the corresponding state changes.
+   * (2) wait until all the transactions with {@code index <= minIndex} are applied before running the query.
    */
   CompletableFuture<Message> queryStale(Message request, long minIndex);
 
@@ -630,9 +626,6 @@ public interface StateMachine extends Closeable {
    * choose to apply the log entries in parallel. In that case, the order of applying entries to
    * state machine could possibly be different from the log commit order.
    *
-   * Update the applied term-index before making the corresponding state changes visible to queries.
-   * Ratis waits for application futures through the requested minimum index before calling
-   * {@link #queryStale(Message, long)}. Direct callers must provide the same ordering themselves.
    * The implementation remains responsible for safe concurrent access to its state.
    *
    * The implementation must be deterministic so that the raft log can be replayed in any raft peers.
@@ -656,11 +649,7 @@ public interface StateMachine extends Closeable {
    */
   CompletableFuture<Message> applyTransaction(TransactionContext trx);
 
-  /**
-   * @return the last term-index applied by this {@link StateMachine}.
-   *         The index must not decrease during normal application. It may be updated before the
-   *         {@link #applyTransaction(TransactionContext)} future completes; see that method for update ordering.
-   */
+  /** @return the last term-index applied by this {@link StateMachine}. */
   TermIndex getLastAppliedTermIndex();
 
   /**

@@ -91,11 +91,14 @@ public class TestLogMetadataTestsWithGrpc extends LogMetadataTests<MiniRaftClust
               100, HUNDRED_MILLIS, "restarted follower learned the leader", LOG);
           assertEquals(leader.getId(), RaftTestUtil.waitForLeader(cluster).getId());
           final RaftClient reader = sameClient ? leaderReader : followerReader;
-          final int expected = type == Type.COMMIT_INDEX ? 1 : 0;
+          // APPLIED_INDEX already covers the write submitted to the blocked leader state machine.
+          final int expected = type == Type.REPLIED_INDEX ? 0 : 1;
           assertReplyExact(expected, reader.async().sendReadOnly(QUERY, followerId).get(10, TimeUnit.SECONDS));
           assertEquals(0, leaderState.getCount());
           assertFalse(write.isDone());
-          if (type != Type.COMMIT_INDEX) {
+          if (type == Type.APPLIED_INDEX) {
+            assertEquals(writeIndex, restarted.getRaftLog().getLastCommittedIndex());
+          } else if (type == Type.REPLIED_INDEX) {
             assertTrue(restarted.getRaftLog().getLastCommittedIndex() < writeIndex);
             assertEquals(0, ((CounterStateMachine)restarted.getStateMachine()).getCount());
             assertReplyExact(0, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));

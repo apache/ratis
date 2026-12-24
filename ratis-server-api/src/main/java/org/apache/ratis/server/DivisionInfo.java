@@ -74,7 +74,11 @@ public interface DivisionInfo {
   /** @return the current term of this server division. */
   long getCurrentTerm();
 
-  /** @return the last log index already applied by the state machine of this server division. */
+  /**
+   * @return the last log index applied by the state machine of this server division,
+   *         i.e. the futures returned by {@link org.apache.ratis.statemachine.StateMachine#applyTransaction}
+   *         for this index and all the previous indices have completed.
+   */
   long getLastAppliedIndex();
 
   /**

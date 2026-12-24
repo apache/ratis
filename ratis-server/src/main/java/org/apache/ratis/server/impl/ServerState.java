@@ -120,7 +120,7 @@ class ServerState {
     this.lastNoLeaderTime = new AtomicReference<>(Timestamp.currentTime());
     this.noLeaderTimeout = RaftServerConfigKeys.Notification.noLeaderTimeout(prop);
     this.log = JavaUtils.memoize(() -> initRaftLog(() -> getSnapshotIndexFromStateMachine(stateMachine), prop));
-    this.readRequests = new ReadRequests(stateMachine.getLastAppliedTermIndex().getIndex(), prop);
+    this.readRequests = new ReadRequests(prop);
     this.stateMachineUpdater = JavaUtils.memoize(() -> new StateMachineUpdater(
         stateMachine, server, this, getLog().getSnapshotIndex(), prop,
         this.readRequests.getAppliedIndexConsumer()));
@@ -524,7 +524,11 @@ class ServerState {
   }
 
   long getLastAppliedIndex() {
-    return getStateMachineUpdater().getStateMachineLastAppliedIndex();
+    return getStateMachineUpdater().getLastAppliedIndex();
+  }
+
+  long getSubmittedApplyIndex() {
+    return getStateMachineUpdater().getSubmittedApplyIndex();
   }
 
   boolean containsTermIndex(TermIndex ti) {

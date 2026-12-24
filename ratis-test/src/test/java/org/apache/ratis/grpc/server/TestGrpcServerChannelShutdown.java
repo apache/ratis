@@ -18,12 +18,14 @@
 package org.apache.ratis.grpc.server;
 
 import org.apache.ratis.BaseTest;
-import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto;
+import org.apache.ratis.conf.RaftProperties;
+import org.apache.ratis.grpc.GrpcConfigKeys;
 import org.apache.ratis.proto.RaftProtos.AppendEntriesRequestProto;
 import org.apache.ratis.proto.RaftProtos.ReadIndexReplyProto;
 import org.apache.ratis.proto.RaftProtos.ReadIndexRequestProto;
 import org.apache.ratis.proto.grpc.RaftServerProtocolServiceGrpc;
 import org.apache.ratis.protocol.RaftPeer;
+import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.thirdparty.io.grpc.Server;
 import org.apache.ratis.thirdparty.io.grpc.ServerServiceDefinition;
 import org.apache.ratis.thirdparty.io.grpc.netty.NettyServerBuilder;
@@ -85,9 +87,14 @@ public class TestGrpcServerChannelShutdown extends BaseTest {
 
   private GrpcServerProtocolClient newClient(int connections) {
     final RaftPeer peer = RaftPeer.newBuilder().setId("s0").setAddress("localhost:" + server.getPort()).build();
+    final RaftProperties properties = new RaftProperties();
+    GrpcConfigKeys.Server.setStubPoolSize(properties, connections);
+    GrpcConfigKeys.Server.setHeartbeatChannel(properties, false);
+    GrpcConfigKeys.Server.setChannelShutdownGracefulTimeout(properties, GRACEFUL);
+    GrpcConfigKeys.Server.setChannelShutdownForcefulTimeout(properties, FORCEFUL);
     // the request timeout must not end the calls before the shutdown
-    return new GrpcServerProtocolClient(peer, connections, 1, 1 << 20, TimeDuration.valueOf(1, TimeUnit.MINUTES),
-        null, false, null, GRACEFUL, FORCEFUL);
+    RaftServerConfigKeys.Rpc.setRequestTimeout(properties, TimeDuration.valueOf(1, TimeUnit.MINUTES));
+    return new GrpcServerProtocolClient(peer, properties, null, null);
   }
 
   private static <T> StreamObserver<T> noop() {

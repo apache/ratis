@@ -429,11 +429,12 @@ class LeaderStateImpl implements LeaderState {
     case REPLIED_INDEX:
       this.replyFlusher = new ReplyFlusher(server.getId(), state.getLastAppliedIndex(),
           RaftServerConfigKeys.Read.ReadIndex.repliedIndexBatchInterval(properties),
-          state.getStateMachineUpdater()::getLastAppliedIndex);
+          state::getLastAppliedIndex);
       supplier = replyFlusher::getRepliedIndex;
       break;
     case APPLIED_INDEX:
-      supplier = () -> server.getState().getLastAppliedIndex();
+      // Use the submitted index so that the read index covers every write which may have been replied.
+      supplier = () -> server.getState().getSubmittedApplyIndex();
       break;
     case COMMIT_INDEX:
     default:
@@ -1219,7 +1220,7 @@ class LeaderStateImpl implements LeaderState {
     }
     // A query can expose applied writes whose replies are still held by the reply flusher.
     // Publish a bound after the query completes, before its result can cause a later read on another server.
-    lastReadIndex.updateToMax(server.getState().getLastAppliedIndex(), info -> LOG.debug("{}: {}", name, info));
+    lastReadIndex.updateToMax(server.getState().getSubmittedApplyIndex(), info -> LOG.debug("{}: {}", name, info));
   }
 
   /**

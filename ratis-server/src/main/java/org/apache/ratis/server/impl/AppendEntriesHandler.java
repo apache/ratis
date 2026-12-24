@@ -118,7 +118,6 @@ class AppendEntriesHandler {
         + toAppendEntriesRequestString(proto, stateMachine::toStateMachineLogEntryString));
 
     final long leaderTerm = proto.getLeaderTerm();
-    final long currentTerm;
     final long followerCommit = state.getLog().getLastCommittedIndex();
     final long appliedIndex = state.getLastAppliedIndex();
     final Optional<FollowerState> followerState;
@@ -127,11 +126,10 @@ class AppendEntriesHandler {
     synchronized (server) {
       // Check life cycle state again to avoid the PAUSING/PAUSED state.
       server.assertLifeCycleState(LifeCycle.States.STARTING_OR_RUNNING);
-      currentTerm = state.getCurrentTerm();
       final boolean recognized = state.recognizeLeader(Op.APPEND_ENTRIES, leaderId, leaderTerm);
       if (!recognized) {
         return CompletableFuture.completedFuture(toAppendEntriesReplyProto(
-            leaderId, getMemberId(), currentTerm, followerCommit, state.getNextIndex(),
+            leaderId, getMemberId(), state.getCurrentTerm(), followerCommit, state.getNextIndex(),
             AppendResult.NOT_LEADER, callId, RaftLog.INVALID_LOG_INDEX, isHeartbeat, appliedIndex));
       }
       try {
@@ -154,7 +152,7 @@ class AppendEntriesHandler {
       final long inconsistencyReplyNextIndex = checkInconsistentAppendEntries(previous, entries);
       if (inconsistencyReplyNextIndex > RaftLog.INVALID_LOG_INDEX) {
         final AppendEntriesReplyProto reply = toAppendEntriesReplyProto(
-            leaderId, getMemberId(), currentTerm, followerCommit, inconsistencyReplyNextIndex,
+            leaderId, getMemberId(), state.getCurrentTerm(), followerCommit, inconsistencyReplyNextIndex,
             AppendResult.INCONSISTENCY, callId, RaftLog.INVALID_LOG_INDEX, isHeartbeat, appliedIndex);
         LOG.info("{}: appendEntries* reply {}", getMemberId(), toAppendEntriesReplyString(reply));
         followerState.ifPresent(fs -> fs.updateLastRpcTime(FollowerState.UpdateType.APPEND_COMPLETE));
@@ -205,13 +203,13 @@ class AppendEntriesHandler {
         return reply;
       }
       server.getReadRequestHandler().updateLeaderCommit(leaderId, leaderTerm, commitIndex);
-      final boolean updated = state.updateCommitIndex(commitIndex, currentTerm, false);
+      final boolean updated = state.updateCommitIndex(commitIndex, replyTerm, false);
       if (updated) {
         server.updateCommitInfoCache();
       }
       final long nextIndex = isHeartbeat? state.getNextIndex(): matchIndex + 1;
       final AppendEntriesReplyProto reply = toAppendEntriesReplyProto(leaderId, getMemberId(),
-          currentTerm, updated? commitIndex : state.getLog().getLastCommittedIndex(),
+          replyTerm, updated? commitIndex : state.getLog().getLastCommittedIndex(),
           nextIndex, AppendResult.SUCCESS, callId, matchIndex, isHeartbeat, appliedIndex);
       logAppendEntries(isHeartbeat, () -> getMemberId()
           + ": appendEntries* reply " + toAppendEntriesReplyString(reply));

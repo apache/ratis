@@ -61,6 +61,7 @@ class ReadRequestHandler {
   private final ServerState state;
   private final StateMachine stateMachine;
   private final RaftServerConfigKeys.Read.Option readOption;
+  private final boolean waitForApplyOnStaleRead;
   private final boolean useRepliedIndex;
   private volatile long leaderCommit = RaftLog.INVALID_LOG_INDEX;
 
@@ -71,6 +72,7 @@ class ReadRequestHandler {
     this.state = server.getState();
     this.stateMachine = server.getStateMachine();
     this.readOption = RaftServerConfigKeys.Read.option(properties);
+    this.waitForApplyOnStaleRead = RaftServerConfigKeys.Read.StaleRead.waitForApplyEnabled(properties);
     this.useRepliedIndex = readOption == RaftServerConfigKeys.Read.Option.LINEARIZABLE
         && RaftServerConfigKeys.Read.ReadIndex.type(properties) == Type.REPLIED_INDEX;
 
@@ -112,10 +114,10 @@ class ReadRequestHandler {
       leader.onReadCompleted();
       return;
     }
-    final long appliedIndex = state.getLastAppliedIndex();
+    final long submitted = state.getSubmittedApplyIndex();
     final long advertised = leaderCommit;
-    if (appliedIndex > advertised) {
-      throw new CompletionException(new ReadException(getMemberId() + ": applied index " + appliedIndex
+    if (submitted > advertised) {
+      throw new CompletionException(new ReadException(getMemberId() + ": submitted apply index " + submitted
           + " exceeds the leader's advertised commit index " + advertised));
     }
   }
@@ -134,9 +136,12 @@ class ReadRequestHandler {
       return CompletableFuture.completedFuture(
           server.newExceptionReply(request, new StateMachineException(getMemberId(), e)));
     }
+    if (!waitForApplyOnStaleRead) {
+      return processQueryFuture(stateMachine.queryStale(request.getMessage(), minIndex), request);
+    }
     return state.getReadRequests().waitForStaleRead(minIndex, () -> getReadExceptionIfInstallingSnapshot("stale read"))
-        .thenComposeAsync(applied -> processQueryFuture(stateMachine.queryStale(request.getMessage(), minIndex),
-            request), server.getServerExecutor())
+        .thenComposeAsync(applied -> processQueryFuture(stateMachine.query(request.getMessage()), request),
+            server.getServerExecutor())
         .exceptionally(e -> readException2Reply(request, e));
   }
 

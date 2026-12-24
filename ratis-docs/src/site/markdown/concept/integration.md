@@ -61,10 +61,8 @@ affects both performance and maintainability.
 
 #### Implementing StateMachine
 
-Ratis may call `query()` and `queryStale()` while `applyTransaction()` is in progress. Update the applied
-term-index before changing the state, and complete the application future only after the changes are applied.
-For `APPLIED_INDEX` and `REPLIED_INDEX` reads, `getLastAppliedTermIndex()` must cover all changes a query
-observes before the query completes.
+Ratis may call `query()` and `queryStale()` while `applyTransaction()` is in progress. State machines must
+coordinate concurrent access to their state and complete the application future only after applying the changes.
 
 With linearizable `APPLIED_INDEX` or `REPLIED_INDEX` reads, startup ignores the committed index recorded
 in log metadata. Entries after the recovered snapshot are applied once commitment is established through
@@ -73,18 +71,13 @@ non-linearizable reads retain their existing recovery behavior. Configure the sa
 ReadIndex type on all peers.
 
 With `REPLIED_INDEX`, installing a snapshot can advance a follower beyond the commit index advertised
-by the leader. If the follower's applied index is still ahead when a query completes, the follower
+by the leader. If the follower's submitted apply index is still ahead when a query completes, the follower
 returns `ReadException`. The blocking client may retry the same peer according to its retry policy.
 To retry on another peer, the application must select it explicitly.
 
 The experimental `readIndexAsync()` API only establishes a barrier before an application-owned query.
 It cannot publish the state observed by that later query. With `REPLIED_INDEX`, use the Ratis query
 wrapper for the query-completion checks.
-
-When supporting `queryStale(request, minIndex)`, a successful query must read state applied through `minIndex`.
-Ratis waits for application futures through `minIndex` before calling this method. Direct callers must
-provide the same ordering. State machine implementations remain responsible for safe concurrent access
-to their state.
 
 #### Client API Patterns
 

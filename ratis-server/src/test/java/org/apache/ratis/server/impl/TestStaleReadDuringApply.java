@@ -65,6 +65,7 @@ public class TestStaleReadDuringApply extends BaseTest {
     final RaftProperties properties = new RaftProperties();
     properties.setClass(MiniRaftCluster.STATEMACHINE_CLASS_KEY, DelayedStateMachine.class, StateMachine.class);
     RaftServerConfigKeys.Log.setLogMetadataEnabled(properties, false);
+    RaftServerConfigKeys.Read.StaleRead.setWaitForApplyEnabled(properties, true);
     // The fail-fast gap applies only to linearizable reads.
     RaftServerConfigKeys.Read.ReadIndex.setGap(properties, 1);
     try (MiniRaftCluster cluster = MiniRaftClusterWithSimulatedRpc.FACTORY.newCluster(1, properties)) {

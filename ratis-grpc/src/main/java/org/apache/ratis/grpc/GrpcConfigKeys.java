@@ -61,6 +61,27 @@ public interface GrpcConfigKeys {
     setBoolean(properties::setBoolean, USE_EPOLL_KEY, useEpoll);
   }
 
+  /**
+   * Should the gRPC channels use proxy?
+   * Environments using a proxy must enable it.
+   * Environments having a proxy (say, for outside HTTP traffic)
+   * but not using it (say, for internal traffic) should disable it.
+   * <p>
+   * When it is enabled, the channels detect proxy using the gRPC default {@code ProxyDetector},
+   * which uses the JVM {@link java.net.ProxySelector}, i.e. the system properties such as
+   * https.proxyHost, https.proxyPort and http.nonProxyHosts, and the GRPC_PROXY_EXP environment variable.
+   * <p>
+   * When it is disabled (the default), the channels always connect directly and ignore any proxy settings.
+   */
+  String PROXY_ENABLED_KEY = PREFIX + ".proxy.enabled";
+  boolean PROXY_ENABLED_DEFAULT = false;
+  static boolean proxyEnabled(RaftProperties properties, Consumer<String> logger) {
+    return getBoolean(properties::getBoolean, PROXY_ENABLED_KEY, PROXY_ENABLED_DEFAULT, logger);
+  }
+  static void setProxyEnabled(RaftProperties properties, boolean enabled) {
+    setBoolean(properties::setBoolean, PROXY_ENABLED_KEY, enabled);
+  }
+
   /** The default channel shutdown timeouts for both {@link Client} and {@link Server}. */
   TimeDuration CHANNEL_SHUTDOWN_GRACEFUL_TIMEOUT_DEFAULT = TimeDuration.valueOf(3, TimeUnit.SECONDS);
   TimeDuration CHANNEL_SHUTDOWN_FORCEFUL_TIMEOUT_DEFAULT = TimeDuration.valueOf(2, TimeUnit.SECONDS);
@@ -260,6 +281,33 @@ public interface GrpcConfigKeys {
     }
     static void setAsyncRequestThreadPoolSize(RaftProperties properties, int port) {
       setInt(properties::setInt, ASYNC_REQUEST_THREAD_POOL_SIZE_KEY, port);
+    }
+
+    /**
+     * The maximum number (0 means unlimited) of outstanding requests (received and not yet replied)
+     * in an ordered stream. The limit is per stream, not per server.
+     * When a new request exceeds the limit, the stream is closed with a
+     * {@link org.apache.ratis.protocol.exceptions.ResourceUnavailableException}.
+     * The client then has to resend all its outstanding requests in a new stream.
+     * <p>
+     * The limit does not apply to the unordered requests.
+     * <p>
+     * This server-side limit S is closely related to
+     * {@link org.apache.ratis.client.RaftClientConfigKeys.Async#OUTSTANDING_REQUESTS_MAX_KEY} C,
+     * which is a client-side limit.
+     * Due to (1) and (2) below, this is a safety feature to protect the server from misconfigured clients.
+     * (1) When C > S, the limit is harmful to the client:
+     *     a busy client may exceed S, so that its stream is closed, possibly repeatedly.
+     * (2) When S >= C, the server limit can never be reached in that stream.
+     */
+    String OUTSTANDING_REQUESTS_MAX_KEY = PREFIX + ".outstanding-requests.max";
+    int OUTSTANDING_REQUESTS_MAX_DEFAULT = 0;
+    static int outstandingRequestsMax(RaftProperties properties) {
+      return getInt(properties::getInt, OUTSTANDING_REQUESTS_MAX_KEY,
+          OUTSTANDING_REQUESTS_MAX_DEFAULT, getDefaultLog(), requireMin(0));
+    }
+    static void setOutstandingRequestsMax(RaftProperties properties, int max) {
+      setInt(properties::setInt, OUTSTANDING_REQUESTS_MAX_KEY, max);
     }
 
     String LEADER_OUTSTANDING_APPENDS_MAX_KEY = PREFIX + ".leader.outstanding.appends.max";

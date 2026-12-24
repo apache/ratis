@@ -79,6 +79,10 @@ public interface SlidingWindow {
       return requests.isEmpty();
     }
 
+    int size() {
+      return requests.size();
+    }
+
     private REQUEST get(long seqNum) {
       return requests.get(seqNum);
     }
@@ -430,9 +434,13 @@ public interface SlidingWindow {
 
     private long nextToProcess = -1;
 
-    public Server(Object name, REQUEST end) {
+    /** The maximum number of requests in the window; a non-positive value means unlimited. */
+    private final long elementLimit;
+
+    public Server(Object name, REQUEST end, long elementLimit) {
       this.requests = new RequestMap<>(getName(getClass(), name));
       this.end = end;
+      this.elementLimit = elementLimit;
       Preconditions.assertTrue(end.getSeqNum() == Long.MAX_VALUE);
     }
 
@@ -441,22 +449,37 @@ public interface SlidingWindow {
       return requests + ", nextToProcess=" + nextToProcess;
     }
 
-    /** A request (or a retry) arrives (may be out-of-order except for the first request). */
-    public synchronized void receivedRequest(REQUEST request, Consumer<REQUEST> processingMethod) {
+    /**
+     * A request (or a retry) arrives (may be out-of-order except for the first request).
+     *
+     * @return true if the request is accepted or is a retry;
+     *         otherwise, return false, i.e. the request is rejected since the window is full.
+     */
+    public synchronized boolean receivedRequest(REQUEST request, Consumer<REQUEST> processingMethod) {
       final long seqNum = request.getSeqNum();
       if (nextToProcess == -1 && (request.isFirstRequest() || seqNum == 0)) {
         nextToProcess = seqNum;
         requests.putNewRequest(request);
         LOG.debug("Received seq={} (first request), {}", seqNum, this);
       } else {
-        final boolean isRetry = requests.putIfAbsent(request);
+        final boolean isRetry;
+        if (elementLimit > 0 && requests.size() >= elementLimit) {
+          // exceeded limit, only allow retry
+          isRetry = requests.get(seqNum) != null;
+          if (!isRetry) {
+            return false;
+          }
+        } else {
+          isRetry = requests.putIfAbsent(request);
+        }
         LOG.debug("Received seq={}, isRetry? {}, {}", seqNum, isRetry, this);
         if (isRetry) {
-          return;
+          return true;
         }
       }
 
       processRequestsFromHead(processingMethod);
+      return true;
     }
 
     private void processRequestsFromHead(Consumer<REQUEST> processingMethod) {

@@ -24,7 +24,6 @@ import org.apache.ratis.grpc.metrics.intercept.server.MetricServerInterceptor;
 import org.apache.ratis.util.NettyUtils;
 import org.apache.ratis.protocol.AdminAsynchronousProtocol;
 import org.apache.ratis.protocol.RaftGroupId;
-import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.rpc.SupportedRpcType;
 import org.apache.ratis.server.RaftServer;
@@ -107,20 +106,15 @@ public final class GrpcServicesImpl
     private SslContext adminSslContext;
     private String clientHost;
     private int clientPort;
+    private int slidingWindowElementLimit;
     private SslContext clientSslContext;
     private String serverHost;
     private int serverPort;
     private SslContext serverSslContextForServer;
     private SslContext serverSslContextForClient;
-    private int serverStubPoolSize;
-    private int logAppenderConnections;
 
     private SizeInBytes messageSizeMax;
     private SizeInBytes flowControlWindow;
-    private TimeDuration requestTimeoutDuration;
-    private boolean separateHeartbeatChannel;
-    private TimeDuration channelShutdownGracefulTimeout;
-    private TimeDuration channelShutdownForcefulTimeout;
 
     private EventLoopGroup serverBosses;
     private EventLoopGroup serverWorkers;
@@ -138,14 +132,9 @@ public final class GrpcServicesImpl
       this.clientPort = GrpcConfigKeys.Client.port(properties);
       this.serverHost = GrpcConfigKeys.Server.host(properties);
       this.serverPort = GrpcConfigKeys.Server.port(properties);
+      this.slidingWindowElementLimit = GrpcConfigKeys.Server.outstandingRequestsMax(properties);
       this.messageSizeMax = GrpcConfigKeys.messageSizeMax(properties, LOG::info);
       this.flowControlWindow = GrpcConfigKeys.flowControlWindow(properties, LOG::info);
-      this.requestTimeoutDuration = RaftServerConfigKeys.Rpc.requestTimeout(properties);
-      this.separateHeartbeatChannel = GrpcConfigKeys.Server.heartbeatChannel(properties);
-      this.serverStubPoolSize = GrpcConfigKeys.Server.stubPoolSize(properties);
-      this.logAppenderConnections = GrpcConfigKeys.Server.logAppenderConnections(properties);
-      this.channelShutdownGracefulTimeout = GrpcConfigKeys.Server.channelShutdownGracefulTimeout(properties);
-      this.channelShutdownForcefulTimeout = GrpcConfigKeys.Server.channelShutdownForcefulTimeout(properties);
 
       final SizeInBytes appenderBufferSize = RaftServerConfigKeys.Log.Appender.bufferByteLimit(properties);
       final SizeInBytes gap = SizeInBytes.ONE_MB;
@@ -170,12 +159,6 @@ public final class GrpcServicesImpl
       return this;
     }
 
-    private GrpcServerProtocolClient newGrpcServerProtocolClient(RaftPeer target, EventLoopGroup eventLoopGroup) {
-      return new GrpcServerProtocolClient(target, serverStubPoolSize, logAppenderConnections,
-          flowControlWindow.getSizeInt(), requestTimeoutDuration, serverSslContextForClient, separateHeartbeatChannel,
-          eventLoopGroup, channelShutdownGracefulTimeout, channelShutdownForcefulTimeout);
-    }
-
     private ExecutorService newExecutor() {
       final RaftProperties properties = server.getProperties();
       return ConcurrentUtils.newThreadPoolWithMax(
@@ -185,7 +168,7 @@ public final class GrpcServicesImpl
     }
 
     private GrpcClientProtocolService newGrpcClientProtocolService(ExecutorService executor) {
-      return new GrpcClientProtocolService(server::getId, server, executor);
+      return new GrpcClientProtocolService(server::getId, server, executor, slidingWindowElementLimit);
     }
 
     private GrpcServerProtocolService newGrpcServerProtocolService() {
@@ -337,7 +320,8 @@ public final class GrpcServicesImpl
 
   private GrpcServicesImpl(Builder b) {
     super(b.server::getId, id -> new PeerProxyMap<>(id.toString(),
-        peer -> b.newGrpcServerProtocolClient(peer, b.clientWorkers)));
+        peer -> new GrpcServerProtocolClient(peer, b.server.getProperties(),
+            b.serverSslContextForClient, b.clientWorkers)));
 
     this.serverBosses = b.serverBosses;
     this.serverWorkers = b.serverWorkers;
