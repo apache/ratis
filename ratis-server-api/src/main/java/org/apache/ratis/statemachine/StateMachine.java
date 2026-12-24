@@ -626,6 +626,8 @@ public interface StateMachine extends Closeable {
    * choose to apply the log entries in parallel. In that case, the order of applying entries to
    * state machine could possibly be different from the log commit order.
    *
+   * The implementation remains responsible for safe concurrent access to its state.
+   *
    * The implementation must be deterministic so that the raft log can be replayed in any raft peers.
    * Note that, if there are three or more servers,
    * the Raft algorithm makes sure the that log remains consistent
@@ -639,6 +641,7 @@ public interface StateMachine extends Closeable {
    *
    * @return a future containing the result message of the transaction,
    *         where the result message will be replied to the client.
+   *         The future must not complete successfully before the entry's state changes have been applied.
    *         When there is an application level exception (e.g. access denied),
    *         the state machine may complete the returned future exceptionally.
    *         The exception will be wrapped in an {@link org.apache.ratis.protocol.exceptions.StateMachineException}

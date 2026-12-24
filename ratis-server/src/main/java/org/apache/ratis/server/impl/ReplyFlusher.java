@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.LinkedList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * Implements the reply flush logic as part of the leader batch write when RepliedIndex is used.
@@ -77,8 +78,9 @@ public class ReplyFlusher {
   private final RaftLogIndex repliedIndex;
   /** The interval at which held write replies are flushed. */
   private final TimeDuration batchInterval;
+  private final LongSupplier completedApplyIndex;
 
-  ReplyFlusher(Object id, long repliedIndex, TimeDuration batchInterval) {
+  ReplyFlusher(Object id, long repliedIndex, TimeDuration batchInterval, LongSupplier completedApplyIndex) {
     this.id = id;
     final String name = id + "-ReplyFlusher";
     this.lifeCycle = new LifeCycle(name);
@@ -88,6 +90,7 @@ public class ReplyFlusher {
         .build();
     this.repliedIndex = new RaftLogIndex("repliedIndex", repliedIndex);
     this.batchInterval = batchInterval;
+    this.completedApplyIndex = completedApplyIndex;
   }
 
   long getRepliedIndex() {
@@ -128,21 +131,20 @@ public class ReplyFlusher {
   private void flush() {
     CodeInjectionForTesting.execute(FLUSH, id, null);
 
+    long maxIndex = completedApplyIndex.getAsLong();
     final LinkedList<HeldReply> toFlush = replies.getAndSetNewList();
-    if (toFlush.isEmpty()) {
-      return;
-    }
-
     final int numReplies = toFlush.size();
-    final HeldReply last = toFlush.removeLast();
-    long maxIndex = last.getLogIndex();
     for (HeldReply held : toFlush) {
       maxIndex = Math.max(maxIndex, held.getLogIndex());
     }
-    repliedIndex.updateToMax(maxIndex, s ->
-        LOG.debug("{}: flushed {} replies, {}", id, numReplies, s));
+    if (maxIndex > repliedIndex.get()) {
+      repliedIndex.updateToMax(maxIndex, s ->
+          LOG.debug("{}: flushed {} replies, {}", id, numReplies, s));
+    }
 
-    last.complete();
+    if (!toFlush.isEmpty()) {
+      toFlush.removeLast().complete();
+    }
     for (HeldReply held : toFlush) {
       held.complete();
     }

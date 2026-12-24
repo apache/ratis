@@ -1222,6 +1222,9 @@ class RaftServerImpl implements RaftServer.Division,
    * {@code readAfterWriteConsistent} in {@code readRequestType}.
    * The existing ReadIndex and local apply-wait timeouts apply; this API does not introduce an overall timeout.
    * Cancelling or timing out the returned future does not cancel shared work or other readers.
+   * With REPLIED_INDEX, this barrier does not publish state observed by a later caller-owned query.
+   * Use {@link #readOnlyAsync(ClientId, ReadRequestTypeProto, Message, Executor)}
+   * for automatic query-completion checks.
    *
    * <p>Embedded callers can wait for this future and then execute their local query on the calling thread,
    * or use an asynchronous continuation with an application executor. Non-async continuations may execute on

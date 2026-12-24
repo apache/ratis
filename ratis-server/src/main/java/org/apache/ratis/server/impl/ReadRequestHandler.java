@@ -35,6 +35,7 @@ import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.StaleReadException;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.server.RaftServerConfigKeys;
+import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.leader.LogAppender;
 import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.statemachine.StateMachine;
@@ -61,6 +62,8 @@ class ReadRequestHandler {
   private final StateMachine stateMachine;
   private final RaftServerConfigKeys.Read.Option readOption;
   private final boolean waitForApplyOnStaleRead;
+  private final boolean useRepliedIndex;
+  private volatile long leaderCommit = RaftLog.INVALID_LOG_INDEX;
 
   private final CompletableFuture<RaftClientReply> dummySuccessReply;
 
@@ -70,6 +73,8 @@ class ReadRequestHandler {
     this.stateMachine = server.getStateMachine();
     this.readOption = RaftServerConfigKeys.Read.option(properties);
     this.waitForApplyOnStaleRead = RaftServerConfigKeys.Read.StaleRead.waitForApplyEnabled(properties);
+    this.useRepliedIndex = readOption == RaftServerConfigKeys.Read.Option.LINEARIZABLE
+        && RaftServerConfigKeys.Read.ReadIndex.type(properties) == Type.REPLIED_INDEX;
 
     this.dummySuccessReply = CompletableFuture.completedFuture(RaftClientReply.newBuilder()
         .setClientId(ClientId.emptyClientId())
@@ -81,6 +86,40 @@ class ReadRequestHandler {
 
   RaftGroupMemberId getMemberId() {
     return state.getMemberId();
+  }
+
+  synchronized void resetLeaderCommit() {
+    leaderCommit = RaftLog.INVALID_LOG_INDEX;
+  }
+
+  void updateLeaderCommit(RaftPeerId id, long term, long index) {
+    // Snapshot installation may already have raised the local commit index above this advertisement.
+    if (!useRepliedIndex || index <= leaderCommit) {
+      return;
+    }
+    synchronized (this) {
+      // An asynchronous append may finish after the leader changed.
+      if (term == state.getCurrentTerm() && id.equals(state.getLeaderId())) {
+        leaderCommit = Math.max(leaderCommit, index);
+      }
+    }
+  }
+
+  private void onReadCompleted() {
+    if (!useRepliedIndex) {
+      return;
+    }
+    final LeaderStateImpl leader = server.getRole().getLeaderState().orElse(null);
+    if (leader != null) {
+      leader.onReadCompleted();
+      return;
+    }
+    final long submitted = state.getSubmittedApplyIndex();
+    final long advertised = leaderCommit;
+    if (submitted > advertised) {
+      throw new CompletionException(new ReadException(getMemberId() + ": submitted apply index " + submitted
+          + " exceeds the leader's advertised commit index " + advertised));
+    }
   }
 
   CompletableFuture<RaftClientReply> staleReadAsync(RaftClientRequest request) {
@@ -171,7 +210,13 @@ class ReadRequestHandler {
       throw new IllegalStateException("Unexpected read option: " + readOption);
     }
     return read.thenComposeAsync(ignored -> stateMachine.query(queryMessage),
-        executor != null ? executor : server.getServerExecutor());
+        executor != null ? executor : server.getServerExecutor())
+        .thenApply(message -> {
+          if (!readRequestType.getPreferNonLinearizable()) {
+            onReadCompleted();
+          }
+          return message;
+        });
   }
 
   CompletableFuture<Long> readIndexAsync(ClientId clientId, ReadRequestTypeProto readRequestType) throws IOException {
@@ -207,6 +252,12 @@ class ReadRequestHandler {
               () -> getReadExceptionIfInstallingSnapshot("read")))
           .thenCompose(readIndex -> isDummyRead(request)
               ? CompletableFuture.completedFuture(server.newSuccessReply(request)) : queryStateMachine(request))
+          .thenApply(reply -> {
+            if (reply.isSuccess()) {
+              onReadCompleted();
+            }
+            return reply;
+          })
           .exceptionally(e -> readException2Reply(request, e));
     } else {
       throw new IllegalStateException("Unexpected read option: " + readOption);
