@@ -247,6 +247,7 @@ In both modes, the server rejects a stale read if it has not committed `minIndex
 
 * `Read.ReadIndex.Type.APPLIED_INDEX` - Use leader's AppliedIndex
     * Allow leader to return AppliedIndex (instead of CommitIndex) as the ReadIndex
+    * AppliedIndex here is the index of the last log entry submitted to the state machine (its apply may still be in progress)
     * This reduces the time follower applying logs up to ReadIndex since AppliedIndex ≤ CommitIndex
     * This ReadIndex type can be chosen `Read.ReadIndex.Type.COMMIT_INDEX` read latency is too high.
 

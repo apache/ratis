@@ -70,7 +70,6 @@ import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.protocol.exceptions.TransferLeadershipException;
 import org.apache.ratis.server.DataStreamMap;
 import org.apache.ratis.server.DivisionInfo;
-import org.apache.ratis.server.DivisionInfo.FollowerProgress;
 import org.apache.ratis.server.DivisionProperties;
 import org.apache.ratis.server.RaftConfiguration;
 import org.apache.ratis.server.RaftServer;
@@ -743,7 +742,13 @@ class RaftServerImpl implements RaftServer.Division,
   LogInfoProto getLogInfo(){
     final RaftLog log = getRaftLog();
     LogInfoProto.Builder logInfoBuilder = LogInfoProto.newBuilder();
-    final TermIndex applied = getStateMachine().getLastAppliedTermIndex();
+    final SnapshotInfo snapshot = getStateMachine().getLatestSnapshot();
+    final long appliedIndex = getState().getLastAppliedIndex();
+    final TermIndex appliedInLog = log.getTermIndex(appliedIndex);
+    // The applied entry may have been purged after a snapshot; use the snapshot term-index in that case.
+    final TermIndex applied = appliedInLog != null ? appliedInLog
+        : snapshot != null && snapshot.getIndex() == appliedIndex ? snapshot.getTermIndex()
+        : null;
     if (applied != null) {
       logInfoBuilder.setApplied(applied.toProto());
     }
@@ -755,7 +760,6 @@ class RaftServerImpl implements RaftServer.Division,
     if (entry != null) {
       logInfoBuilder.setLastEntry(entry.toProto());
     }
-    final SnapshotInfo snapshot = getStateMachine().getLatestSnapshot();
     if (snapshot != null) {
       logInfoBuilder.setLastSnapshot(snapshot.getTermIndex().toProto());
     }

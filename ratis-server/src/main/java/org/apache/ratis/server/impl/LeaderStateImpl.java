@@ -427,7 +427,8 @@ class LeaderStateImpl implements LeaderState {
       readIndexSupplier = replyFlusher::getRepliedIndex;
       break;
     case APPLIED_INDEX:
-      readIndexSupplier = () -> server.getState().getLastAppliedIndex();
+      // Use the submitted index so that the read index covers every write which may have been replied.
+      readIndexSupplier = () -> server.getState().getSubmittedApplyIndex();
       break;
     case COMMIT_INDEX:
     default:

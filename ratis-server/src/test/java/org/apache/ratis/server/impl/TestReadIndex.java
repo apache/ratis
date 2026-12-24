@@ -514,7 +514,7 @@ public class TestReadIndex {
 
     Fixture(RaftServerConfigKeys.Read.Option option, RaftProperties properties) throws IOException {
       RaftServerConfigKeys.Read.setOption(properties, option);
-      reads = new ReadRequests(0, properties);
+      reads = new ReadRequests(properties);
       when(server.getId()).thenReturn(memberId.getPeerId());
       when(server.getState().getMemberId()).thenReturn(memberId);
       when(server.getState().getReadRequests()).thenReturn(reads);
