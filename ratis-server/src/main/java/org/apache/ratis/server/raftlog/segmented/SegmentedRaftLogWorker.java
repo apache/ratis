@@ -134,6 +134,11 @@ class SegmentedRaftLogWorker {
       return true;
     }
 
+    /** Set the index without completing any futures, e.g. when the flush index is reset. */
+    synchronized void setIndex(long i) {
+      index = i;
+    }
+
     synchronized void updateIndex(long i) {
       index = i;
 
@@ -243,10 +248,16 @@ class SegmentedRaftLogWorker {
         : ConcurrentUtils.newSingleThreadExecutor(name + "-flush");
   }
 
+  private void setLastWrittenIndex(long index, String op) {
+    lastWrittenIndex = index;
+    flushIndex.setUnconditionally(index, infoIndexChange);
+    writeTasks.setIndex(index);
+    LOG.info("{}: set lastWrittenIndex to {} for {}", name, index, op);
+  }
+
   void start(long latestIndex, long evictIndex, File openSegmentFile) throws IOException {
     LOG.trace("{} start(latestIndex={}, openSegmentFile={})", name, latestIndex, openSegmentFile);
-    lastWrittenIndex = latestIndex;
-    flushIndex.setUnconditionally(latestIndex, infoIndexChange);
+    setLastWrittenIndex(latestIndex, "start");
     safeCacheEvictIndex.setUnconditionally(evictIndex, infoIndexChange);
     if (openSegmentFile != null) {
       Preconditions.assertTrue(openSegmentFile.exists());
@@ -274,8 +285,7 @@ class SegmentedRaftLogWorker {
    */
   void syncWithSnapshot(long lastSnapshotIndex) {
     queue.clear();
-    lastWrittenIndex = lastSnapshotIndex;
-    flushIndex.setUnconditionally(lastSnapshotIndex, infoIndexChange);
+    setLastWrittenIndex(lastSnapshotIndex, "syncWithSnapshot");
     safeCacheEvictIndex.setUnconditionally(lastSnapshotIndex, infoIndexChange);
     pendingFlushNum = 0;
   }
@@ -696,6 +706,7 @@ class SegmentedRaftLogWorker {
     void execute() throws IOException {
       freeSegmentedRaftLogOutputStream();
 
+      Long newEndIndex = null;
       if (segments.getToDelete() != null && segments.getToDelete().length > 0) {
         long minStart = segments.getToDelete()[0].getStartIndex();
         for (SegmentFileInfo del : segments.getToDelete()) {
@@ -707,7 +718,7 @@ class SegmentedRaftLogWorker {
           minStart = Math.min(minStart, del.getStartIndex());
         }
         if (segments.getToTruncate() == null) {
-          lastWrittenIndex = minStart - 1;
+          newEndIndex = minStart - 1;
         }
       }
 
@@ -726,13 +737,14 @@ class SegmentedRaftLogWorker {
             fileToTruncate, segments.getToTruncate().getTargetLength(), dstFile);
 
         // update lastWrittenIndex
-        lastWrittenIndex = segments.getToTruncate().getNewEndIndex();
+        newEndIndex = segments.getToTruncate().getNewEndIndex();
       }
 
       if (stateMachineFuture != null) {
         IOUtils.getFromFuture(stateMachineFuture, () -> this + "-truncateStateMachineData");
       }
-      flushIndex.setUnconditionally(lastWrittenIndex, infoIndexChange);
+      Preconditions.assertTrue(newEndIndex != null);
+      setLastWrittenIndex(newEndIndex, "truncate");
       safeCacheEvictIndex.setUnconditionally(lastWrittenIndex, infoIndexChange);
       postUpdateFlushedIndex(0);
     }
