@@ -61,6 +61,18 @@ public interface RaftClientConfigKeys {
         TimeDuration timeoutDuration) {
       setTimeDuration(properties::setTimeDuration, WATCH_REQUEST_TIMEOUT_KEY, timeoutDuration);
     }
+
+    String REQUEST_RETRY_CACHE_EXPIRY_TIME_KEY = PREFIX + ".request.retrycache.expirytime";
+    TimeDuration REQUEST_RETRY_CACHE_EXPIRY_TIME_DEFAULT = TimeDuration.valueOf(60, TimeUnit.SECONDS);
+
+    static TimeDuration requestRetryCacheExpiryTime(RaftProperties properties) {
+      return getTimeDuration(properties.getTimeDuration(REQUEST_RETRY_CACHE_EXPIRY_TIME_DEFAULT.getUnit()),
+          REQUEST_RETRY_CACHE_EXPIRY_TIME_KEY, REQUEST_RETRY_CACHE_EXPIRY_TIME_DEFAULT, getDefaultLog());
+    }
+
+    static void setRequestRetryCacheExpiryTime(RaftProperties properties, TimeDuration expiryTimeDuration) {
+      setTimeDuration(properties::setTimeDuration, REQUEST_RETRY_CACHE_EXPIRY_TIME_KEY, expiryTimeDuration);
+    }
   }
 
   interface Async {
