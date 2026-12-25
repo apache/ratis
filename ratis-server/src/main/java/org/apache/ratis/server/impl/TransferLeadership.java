@@ -37,7 +37,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
@@ -138,6 +137,12 @@ public class TransferLeadership {
       return replyFuture;
     }
 
+    void completeIfPending(Result result) {
+      if (pending.compareAndSet(this, null)) {
+        complete(result);
+      }
+    }
+
     void complete(Result result) {
       if (replyFuture.isDone()) {
         return;
@@ -164,20 +169,20 @@ public class TransferLeadership {
 
   private final RaftServerImpl server;
   private final TimeDuration requestTimeout;
-  private final TimeoutExecutor scheduler = TimeoutExecutor.getInstance();
+  private final TimeoutExecutor scheduler;
   private final long appliedIndexThreshold;
 
   private final AtomicReference<PendingRequest> pending = new AtomicReference<>();
 
   TransferLeadership(RaftServerImpl server, RaftProperties properties) {
-    this.server = server;
-    this.requestTimeout = RaftServerConfigKeys.Rpc.requestTimeout(properties);
-    this.appliedIndexThreshold = RaftServerConfigKeys.LeaderElection.leaderTransferAppliedIndexGap(properties);
+    this(server, properties, TimeoutExecutor.getInstance());
   }
 
-  private Optional<RaftPeerId> getTransferee() {
-    return Optional.ofNullable(pending.get())
-        .map(r -> r.getRequest().getNewLeader());
+  TransferLeadership(RaftServerImpl server, RaftProperties properties, TimeoutExecutor scheduler) {
+    this.server = server;
+    this.scheduler = scheduler;
+    this.requestTimeout = RaftServerConfigKeys.Rpc.requestTimeout(properties);
+    this.appliedIndexThreshold = RaftServerConfigKeys.LeaderElection.leaderTransferAppliedIndexGap(properties);
   }
 
   boolean isSteppingDown() {
@@ -255,7 +260,8 @@ public class TransferLeadership {
    * send StartLeaderElection to it
    */
   void onFollowerAppendEntriesReply(FollowerInfo follower) {
-    if (!getTransferee().filter(t -> t.equals(follower.getId())).isPresent()) {
+    final PendingRequest pendingRequest = pending.get();
+    if (pendingRequest == null || !pendingRequest.getRequest().getNewLeader().equals(follower.getId())) {
       return;
     }
     final Result result = sendStartLeaderElection(follower);
@@ -264,7 +270,7 @@ public class TransferLeadership {
           server.getMemberId(), follower.getId());
     } else if (result.getType() == Result.Type.FAILED_APPLIED_INDEX_GAP) {
       LOG.info("{}: {} aborting leadership transfer to {}", server.getMemberId(), result, follower.getId());
-      complete(result);
+      pendingRequest.completeIfPending(result);
     }
   }
 
@@ -317,15 +323,13 @@ public class TransferLeadership {
     final Result result = tryTransferLeadership(context);
     final Result.Type type = result.getType();
     if (type != Result.Type.SUCCESS && type != Result.Type.NOT_UP_TO_DATE) {
-      if (pending.compareAndSet(pendingRequest, null)) {
-        pendingRequest.complete(result);
-      }
+      pendingRequest.completeIfPending(result);
     } else {
       // if timeout is not specified in request, use default request timeout
       final TimeDuration timeout = request.getTimeoutMs() == 0 ? requestTimeout
           : TimeDuration.valueOf(request.getTimeoutMs(), TimeUnit.MILLISECONDS);
-      scheduler.onTimeout(timeout, () -> complete(new Result(Result.Type.TIMED_OUT,
-              timeout.toString(TimeUnit.SECONDS, 3))),
+      scheduler.onTimeout(timeout, () -> pendingRequest.completeIfPending(
+              new Result(Result.Type.TIMED_OUT, timeout.toString(TimeUnit.SECONDS, 3))),
           LOG, () -> "Failed to handle timeout");
     }
     // reset back lease if the current transfer fails
@@ -357,8 +361,11 @@ public class TransferLeadership {
     }
   }
 
-  void complete(Result result) {
-    Optional.ofNullable(pending.getAndSet(null))
-        .ifPresent(r -> r.complete(result));
+  /** Complete the pending transfer, if any, when a leader is elected. */
+  void onLeaderElected() {
+    final PendingRequest pendingRequest = pending.get();
+    if (pendingRequest != null) {
+      pendingRequest.completeIfPending(Result.SUCCESS);
+    }
   }
 }
