@@ -334,19 +334,13 @@ class SegmentedRaftLogWorker {
               }
             }
           } catch (IOException e) {
-            if (task.getEndIndex() < lastWrittenIndex) {
-              LOG.info("Ignore IOException when handling task " + task
-                  + " which is smaller than the lastWrittenIndex."
-                  + " There should be a snapshot installed.", e);
-            } else {
-              task.failed(e);
-              if (logIOException == null) {
-                logIOException = new RaftLogIOException("Log already failed"
-                    + " at index " + task.getEndIndex()
-                    + " for task " + task, e);
-              }
-              continue;
+            task.failed(e);
+            if (logIOException == null) {
+              logIOException = new RaftLogIOException("Log already failed"
+                  + " at index " + task.getEndIndex()
+                  + " for task " + task, e);
             }
+            continue;
           }
           task.done();
         }

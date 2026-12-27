@@ -933,6 +933,30 @@ public class TestSegmentedRaftLog extends BaseTest {
   }
 
   @Test
+  public void testSnapshotAfterFailedWrite() throws Exception {
+    final IOException failure = new IOException("Failed to flush entry 1");
+    final StateMachine sm = new BaseStateMachine() {
+      @Override
+      public CompletableFuture<Void> flush(long index) {
+        return index == 1 ? JavaUtils.completeExceptionally(failure) : CompletableFuture.completedFuture(null);
+      }
+    };
+    try (SegmentedRaftLog log = SegmentedRaftLog.newBuilder()
+        .setMemberId(MEMBER_ID).setStorage(storage).setProperties(properties).setStateMachine(sm).build()) {
+      log.open(RaftLog.INVALID_LOG_INDEX, null);
+      log.appendEntry(prepareLogEntry(1, 0, null, false)).get(5, TimeUnit.SECONDS);
+      final CompletableFuture<Long> write = log.appendEntry(prepareLogEntry(1, 1, null, false));
+      Assertions.assertSame(failure, assertThrows(ExecutionException.class, () -> write.get(5, TimeUnit.SECONDS))
+          .getCause());
+
+      // A snapshot below the failed write must not hide the earlier I/O failure.
+      final CompletableFuture<Long> install = log.onSnapshotInstalled(0);
+      final ExecutionException ex = assertThrows(ExecutionException.class, () -> install.get(5, TimeUnit.SECONDS));
+      Assertions.assertSame(failure, ex.getCause().getCause());
+    }
+  }
+
+  @Test
   public void testFirstLogEntryShouldWaitForFlush() throws Exception {
     RaftServerConfigKeys.Log.setAsyncFlushEnabled(properties, true);
     RaftServerConfigKeys.Log.setForceSyncNum(properties, 1);
