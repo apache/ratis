@@ -279,17 +279,6 @@ class SegmentedRaftLogWorker {
     LOG.info("{} close()", name);
   }
 
-  /**
-   * A snapshot has just been installed on the follower. Need to update the IO
-   * worker's state accordingly.
-   */
-  void syncWithSnapshot(long lastSnapshotIndex) {
-    queue.clear();
-    setLastWrittenIndex(lastSnapshotIndex, "syncWithSnapshot");
-    safeCacheEvictIndex.setUnconditionally(lastSnapshotIndex, infoIndexChange);
-    pendingFlushNum = 0;
-  }
-
   @Override
   public String toString() {
     return name;
@@ -498,6 +487,34 @@ class SegmentedRaftLogWorker {
 
   Task purge(TruncationSegments ts) {
     return addIOTask(new PurgeLog(ts));
+  }
+
+  /** Queue the snapshot behind earlier writes so their futures can complete. */
+  Task installSnapshot(long snapshotIndex) {
+    return addIOTask(new InstallSnapshot(snapshotIndex));
+  }
+
+  private final class InstallSnapshot extends Task {
+    private final long snapshotIndex;
+
+    private InstallSnapshot(long snapshotIndex) {
+      this.snapshotIndex = snapshotIndex;
+    }
+
+    @Override
+    void execute() {
+      // Entries beyond the snapshot are still in the log.
+      if (snapshotIndex > lastWrittenIndex) {
+        setLastWrittenIndex(snapshotIndex, "installSnapshot");
+        pendingFlushNum = 0;
+      }
+      safeCacheEvictIndex.updateToMax(snapshotIndex, infoIndexChange);
+    }
+
+    @Override
+    long getEndIndex() {
+      return snapshotIndex;
+    }
   }
 
   private final class PurgeLog extends Task {

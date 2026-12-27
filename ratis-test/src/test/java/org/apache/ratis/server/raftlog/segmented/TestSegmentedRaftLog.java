@@ -77,6 +77,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.event.Level;
@@ -896,6 +897,39 @@ public class TestSegmentedRaftLog extends BaseTest {
     }
     Assertions.assertSame(LifeCycle.State.PAUSED, sm.getLifeCycleState());
     Assertions.assertInstanceOf(TimeoutIOException.class, ex.getCause());
+  }
+
+  @ParameterizedTest
+  @ValueSource(longs = {0, 3})
+  public void testSnapshotPreservesQueuedWrite(long snapshotIndex) throws Exception {
+    final CountDownLatch flushing = new CountDownLatch(1);
+    final CompletableFuture<Void> release = new CompletableFuture<>();
+    final StateMachine sm = new BaseStateMachine() {
+      @Override
+      public CompletableFuture<Void> flush(long index) {
+        flushing.countDown();
+        return release;
+      }
+    };
+    try (SegmentedRaftLog log = SegmentedRaftLog.newBuilder()
+        .setMemberId(MEMBER_ID).setStorage(storage).setProperties(properties).setStateMachine(sm).build()) {
+      log.open(RaftLog.INVALID_LOG_INDEX, null);
+      try {
+        // Block the worker on entry 0 so entry 1 is still queued when the snapshot arrives.
+        final CompletableFuture<Long> first = log.appendEntry(prepareLogEntry(1, 0, null, false));
+        assertTrue(flushing.await(5, TimeUnit.SECONDS));
+        final CompletableFuture<Long> queued = log.appendEntry(prepareLogEntry(1, 1, null, false));
+        final CompletableFuture<Void> callback = queued.thenAccept(index -> assertEquals(1L, index));
+        final CompletableFuture<Long> installed = log.onSnapshotInstalled(snapshotIndex);
+        assertFalse(installed.isDone());
+        release.complete(null);
+        CompletableFuture.allOf(first, callback, installed).get(5, TimeUnit.SECONDS);
+      } finally {
+        release.complete(null);
+      }
+      final long next = Math.max(1, snapshotIndex) + 1;
+      assertEquals(next, log.appendEntry(prepareLogEntry(1, next, null, false)).get(5, TimeUnit.SECONDS));
+    }
   }
 
   @Test
