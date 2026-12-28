@@ -67,9 +67,7 @@ class TestReadIndexRouting {
     when(routing.role.getCurrentRole()).thenReturn(RaftPeerRole.FOLLOWER);
     final Message query = Message.valueOf("query");
     final Message answer = Message.valueOf("answer");
-    final ReadRequests readRequests = new ReadRequests(waitingForAppliedIndex ? 9 : 10, new RaftProperties());
-    final ServerState state = routing.state;
-    when(state.getReadRequests()).thenReturn(readRequests);
+    routing.reads.getAppliedIndexConsumer().accept(waitingForAppliedIndex ? 9 : 10);
     final StateMachine stateMachine = routing.stateMachine;
     final CompletableFuture<Message> queryFuture = new CompletableFuture<>();
     when(stateMachine.query(query)).thenReturn(queryFuture);
@@ -91,7 +89,7 @@ class TestReadIndexRouting {
     Assertions.assertFalse(second.isDone());
     if (waitingForAppliedIndex) {
       verify(stateMachine, times(0)).query(any());
-      readRequests.getAppliedIndexConsumer().accept(10);
+      routing.reads.getAppliedIndexConsumer().accept(10);
     }
     queryFuture.complete(answer);
     Assertions.assertSame(answer, first.get(5, TimeUnit.SECONDS));
@@ -105,8 +103,7 @@ class TestReadIndexRouting {
     when(routing.role.getCurrentRole()).thenReturn(RaftPeerRole.FOLLOWER);
     final Message query = Message.valueOf("query");
     final Message answer = Message.valueOf("answer");
-    final ServerState state = routing.state;
-    when(state.getReadRequests()).thenReturn(new ReadRequests(10, new RaftProperties()));
+    routing.reads.getAppliedIndexConsumer().accept(10);
     final StateMachine stateMachine = routing.stateMachine;
     when(stateMachine.query(query)).thenReturn(CompletableFuture.completedFuture(answer));
     routing.setField("readOption", RaftServerConfigKeys.Read.Option.LINEARIZABLE);
@@ -194,7 +191,7 @@ class TestReadIndexRouting {
     // The read starts on a follower, but this server becomes leader before dispatch.
     when(routing.role.getLeaderState()).thenReturn(Optional.empty()).thenReturn(Optional.of(leader));
     when(routing.info.getLeaderId()).thenReturn(routing.id);
-    when(routing.state.getReadRequests()).thenReturn(new ReadRequests(20, new RaftProperties()));
+    routing.reads.getAppliedIndexConsumer().accept(20);
     final ReadRequestHandler handler = batched ? routing.handler
         : new ReadRequestHandler(routing.server, new RaftProperties());
     final CompletableFuture<Long> read = handler.readIndexAsync(routing.clientId, routing.readRequestType);
@@ -230,7 +227,7 @@ class TestReadIndexRouting {
     private final RaftPeerId id = RaftPeerId.valueOf("follower");
     private final RaftPeerId remoteId = RaftPeerId.valueOf("leader");
     private final RaftServerImpl server = mock(RaftServerImpl.class);
-    private final ServerState state = mock(ServerState.class);
+    private final ReadRequests reads = new ReadRequests(new RaftProperties());
     private final StateMachine stateMachine = mock(StateMachine.class);
     private final RoleInfo role = mock(RoleInfo.class);
     private final DivisionInfo info = mock(DivisionInfo.class);
@@ -266,7 +263,9 @@ class TestReadIndexRouting {
       final WriteIndexCache writeIndexCache = new WriteIndexCache(new RaftProperties());
       when(server.getSnapshotInstallationHandler()).thenReturn(snapshot);
       when(server.getWriteIndexCache()).thenReturn(writeIndexCache);
+      final ServerState state = mock(ServerState.class);
       when(server.getState()).thenReturn(state);
+      when(state.getReadRequests()).thenReturn(reads);
       when(state.getMemberId()).thenReturn(memberId);
       when(server.getStateMachine()).thenReturn(stateMachine);
       handler = new ReadRequestHandler(server, new RaftProperties());

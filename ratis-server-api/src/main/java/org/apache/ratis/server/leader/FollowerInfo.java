@@ -113,10 +113,10 @@ public interface FollowerInfo {
   /** @return the latest heartbeat send time. */
   Timestamp getLastHeartbeatSendTime();
 
-  /** @return the send time of last responded rpc */
+  /** @return the send time of the last AppendEntries acknowledged in its term (SUCCESS or INCONSISTENCY). */
   Timestamp getLastRespondedAppendEntriesSendTime();
 
-  /** Update lastRpcResponseTime and LastRespondedAppendEntriesSendTime */
+  /** Record an AppendEntries send time only for SUCCESS or INCONSISTENCY in the request's leader term. */
   void updateLastRespondedAppendEntriesSendTime(Timestamp sendTime);
 
   /** @return the error state. */

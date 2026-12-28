@@ -55,6 +55,7 @@ public class TestRaftLogIndex extends BaseTest {
       assertUpdate(index, f, i, i, false);
       testFailureCase("updateIncreasingly to a smaller value",
           () -> assertUpdate(index, f, i, i - 1, false), IllegalStateException.class);
+      Assertions.assertEquals(i, index.get());
     }
 
     { // test updateToMax

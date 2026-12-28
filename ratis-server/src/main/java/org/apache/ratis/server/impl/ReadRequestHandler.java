@@ -65,6 +65,7 @@ class ReadRequestHandler {
   private final ServerState state;
   private final StateMachine stateMachine;
   private final RaftServerConfigKeys.Read.Option readOption;
+  private final boolean waitForApplyOnStaleRead;
   private final ExecutorService readIndexExecutor;
   private final ReadIndexBatching readIndexBatching;
 
@@ -75,6 +76,7 @@ class ReadRequestHandler {
     this.state = server.getState();
     this.stateMachine = server.getStateMachine();
     this.readOption = RaftServerConfigKeys.Read.option(properties);
+    this.waitForApplyOnStaleRead = RaftServerConfigKeys.Read.StaleRead.waitForApplyEnabled(properties);
     if (RaftServerConfigKeys.Read.ReadIndex.Batch.enabled(properties)) {
       this.readIndexExecutor = ConcurrentUtils.newCachedThreadPool(1,
           ConcurrentUtils.newThreadFactory(server.getId() + "-read-index"));
@@ -124,9 +126,12 @@ class ReadRequestHandler {
       return CompletableFuture.completedFuture(
           server.newExceptionReply(request, new StateMachineException(getMemberId(), e)));
     }
+    if (!waitForApplyOnStaleRead) {
+      return processQueryFuture(stateMachine.queryStale(request.getMessage(), minIndex), request);
+    }
     return state.getReadRequests().waitForStaleRead(minIndex, () -> getReadExceptionIfInstallingSnapshot("stale read"))
-        .thenComposeAsync(applied -> processQueryFuture(stateMachine.queryStale(request.getMessage(), minIndex),
-            request), server.getServerExecutor())
+        .thenComposeAsync(applied -> processQueryFuture(stateMachine.query(request.getMessage()), request),
+            server.getServerExecutor())
         .exceptionally(e -> readException2Reply(request, e));
   }
 

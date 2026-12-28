@@ -23,10 +23,9 @@ Copyright 2017-2019 The Apache Software Foundation
 This product includes software developed at
 The Apache Software Foundation (http://www.apache.org/).
 ## Specially handled included deps. e.g. ASL2.0 works that have additional bundled works but
-#set($bundled_boostrap = ${bundled_boostrap.equalsIgnoreCase("true")})
 #set($bundled_logo = ${bundled_logo.equalsIgnoreCase("true")})
 #set($bundled_dependencies = ${bundled_dependencies.equalsIgnoreCase("true")})
-#if($bundled_bootstrap || $bundled_logo || $bundled_dependencies)
+#if($bundled_logo || $bundled_dependencies)
 ====
 ${project.name} contained works
 
@@ -50,23 +49,6 @@ The original is owned by vectorportal.com. The original was
 relicensed so we could use it as Creative Commons Attribution 3.0.
 The license is bundled with the download available here:
 http://www.vectorportal.com/subcategory/205/KILLER-WHALE-FREE-VECTOR.eps/ifile/9136/detailtest.asp
-#end
-## For modules that have bootstrap in their source tree
-#macro(bootstrap_notice)
---
-This product includes portions of the Bootstrap project v3.0.0
-
-Copyright 2013 Twitter, Inc.
-
-Licensed under the Apache License v2.0
-
-This product uses the Glyphicons Halflings icon set.
-
-http://glyphicons.com/
-
-Copyright Jan Kovařík
-
-Licensed under the Apache License v2.0 as a part of the Bootstrap project.
 #end
 ## no NOTICE file.
 #macro(findbugs_cleanroom_notice)
@@ -197,7 +179,6 @@ JRuby's licence.
 
 ## Skip racc, json-generator, json-parser because it is under Ruby license
 
-## jruby bundles jquery, but we already ref that above.
 #end
 #macro(commons_lang3_notice)
 --
@@ -209,9 +190,6 @@ under the Apache License 2.0 (see: StringUtils.containsWhitespace())
 ## first bundled source
 #if(${bundled_logo})
 #orca_logo_notice()
-#end
-#if(${bundled_bootstrap})
-#bootstrap_notice()
 #end
 #if(${bundled_dependencies})
 #**

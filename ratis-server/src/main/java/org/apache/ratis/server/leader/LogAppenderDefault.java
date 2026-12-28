@@ -99,7 +99,9 @@ class LogAppenderDefault extends LogAppenderBase {
         final long first = proto.getEntriesCount() > 0 ? proto.getEntries(0).getIndex() : RaftLog.INVALID_LOG_INDEX;
         requestFirstIndex.set(first);
         getFollower().updateLastRpcResponseTime();
-        getFollower().updateLastRespondedAppendEntriesSendTime(sendTime);
+        if (isLeaderAcknowledged(proto.getLeaderTerm(), reply)) {
+          getFollower().updateLastRespondedAppendEntriesSendTime(sendTime);
+        }
 
         getLeaderState().onFollowerCommitIndex(getFollower(), reply.getFollowerCommit());
         return new AppendEntriesResult(reply, proto);

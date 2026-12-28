@@ -20,6 +20,7 @@ package org.apache.ratis.server.impl;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.protocol.exceptions.ReadException;
 import org.apache.ratis.server.RaftServerConfigKeys;
+import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.util.JavaUtils;
 import org.apache.ratis.util.Preconditions;
 import org.apache.ratis.util.TimeDuration;
@@ -41,7 +42,7 @@ class ReadRequests {
   static class ReadIndexQueue {
     private final TimeoutExecutor scheduler = TimeoutExecutor.getInstance();
     /** The log index known to be applied. */
-    private long lastAppliedIndex;
+    private long lastAppliedIndex = RaftLog.INVALID_LOG_INDEX;
     /**
      * Map      : readIndex -> appliedIndexFuture (when completes, readIndex <= appliedIndex).
      * Invariant: all keys > lastAppliedIndex.
@@ -50,8 +51,7 @@ class ReadRequests {
 
     private final TimeDuration readTimeout;
 
-    ReadIndexQueue(long lastAppliedIndex, TimeDuration readTimeout) {
-      this.lastAppliedIndex = lastAppliedIndex;
+    ReadIndexQueue(TimeDuration readTimeout) {
       this.readTimeout = readTimeout;
     }
 
@@ -134,8 +134,8 @@ class ReadRequests {
   private final ReadIndexQueue readIndexQueue;
   private final long failFastGap;
 
-  ReadRequests(long appliedIndex, RaftProperties properties) {
-    this.readIndexQueue = new ReadIndexQueue(appliedIndex, RaftServerConfigKeys.Read.timeout(properties));
+  ReadRequests(RaftProperties properties) {
+    this.readIndexQueue = new ReadIndexQueue(RaftServerConfigKeys.Read.timeout(properties));
     this.failFastGap = RaftServerConfigKeys.Read.ReadIndex.gap(properties);
   }
 

@@ -56,6 +56,10 @@ public class TestStateMachineUpdater {
   public void setupServer() {
     final RaftProperties properties = new RaftProperties();
     RaftServerConfigKeys.Snapshot.setAutoTriggerEnabled(properties, false);
+    updater = newUpdater(properties);
+  }
+
+  private StateMachineUpdater newUpdater(RaftProperties properties) {
     final ServerState serverState = Mockito.mock(ServerState.class);
     final RaftGroupMemberId memberId = RaftGroupMemberId.valueOf(
         RaftPeerId.valueOf("s0"), RaftGroupId.randomId());
@@ -63,7 +67,7 @@ public class TestStateMachineUpdater {
     Mockito.when(serverState.getMemberId()).thenReturn(memberId);
     Mockito.when(serverState.getLog()).thenReturn(log);
     Mockito.when(server.getSnapshotRequestHandler()).thenReturn(Mockito.mock(SnapshotManagementRequestHandler.class));
-    updater = new StateMachineUpdater(stateMachine, server, serverState, 0, properties, applied::set);
+    return new StateMachineUpdater(stateMachine, server, serverState, 0, properties, applied::set);
   }
 
   private CompletableFuture<Message> mockWrite(long index) throws Exception {
@@ -90,6 +94,40 @@ public class TestStateMachineUpdater {
       updater.stopAndJoin();
     }
     Assertions.assertEquals(3, applied.get());
+  }
+
+  /**
+   * The last write reaches the auto-trigger threshold but completes only after the updater becomes idle.
+   * The updater must still take the snapshot without any further writes.
+   */
+  @Test
+  public void testAutoSnapshotAfterIdleApplyCompletion() throws Exception {
+    final long threshold = 3;
+    final RaftProperties properties = new RaftProperties();
+    RaftServerConfigKeys.Snapshot.setAutoTriggerEnabled(properties, true);
+    RaftServerConfigKeys.Snapshot.setAutoTriggerThreshold(properties, threshold);
+    final StateMachineUpdater autoUpdater = newUpdater(properties);
+
+    Mockito.when(log.getLastCommittedIndex()).thenReturn(threshold);
+    mockWrite(1).complete(Message.EMPTY);
+    mockWrite(2).complete(Message.EMPTY);
+    final CompletableFuture<Message> last = mockWrite(threshold);
+    Mockito.doReturn(threshold).when(stateMachine).takeSnapshot();
+
+    autoUpdater.start();
+    try {
+      // Checked once after applyLog() and again in the idle loop of waitForCommit().
+      Mockito.verify(server.getSnapshotRequestHandler(), Mockito.timeout(5000).atLeast(2))
+          .shouldTriggerTakingSnapshot();
+      Mockito.verify(stateMachine, Mockito.never()).takeSnapshot();
+
+      last.complete(Message.EMPTY);
+      Mockito.verify(stateMachine, Mockito.timeout(2000)).takeSnapshot();
+      Mockito.verify(log, Mockito.timeout(2000)).purge(threshold);
+    } finally {
+      last.complete(Message.EMPTY);
+      autoUpdater.stopAndJoin();
+    }
   }
 
   @ParameterizedTest

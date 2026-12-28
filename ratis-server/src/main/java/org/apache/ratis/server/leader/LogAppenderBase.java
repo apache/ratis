@@ -18,6 +18,8 @@
 package org.apache.ratis.server.leader;
 
 import org.apache.ratis.conf.RaftProperties;
+import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto;
+import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto.AppendResult;
 import org.apache.ratis.proto.RaftProtos.AppendEntriesRequestProto;
 import org.apache.ratis.proto.RaftProtos.InstallSnapshotRequestProto;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
@@ -175,6 +177,11 @@ public abstract class LogAppenderBase implements LogAppender {
     return false;
   }
 
+  protected static boolean isLeaderAcknowledged(long leaderTerm, AppendEntriesReplyProto reply) {
+    // A follower can recognize the leader even when the log position is inconsistent.
+    return reply.getTerm() == leaderTerm
+        && (reply.getResult() == AppendResult.SUCCESS || reply.getResult() == AppendResult.INCONSISTENCY);
+  }
 
   protected long getNextIndexForInconsistency(long requestFirstIndex, long replyNextIndex) {
     long next = replyNextIndex;
