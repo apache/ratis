@@ -63,6 +63,7 @@ class ReadRequestHandler {
   private final RaftServerConfigKeys.Read.Option readOption;
   private final boolean waitForApplyOnStaleRead;
   private final boolean useRepliedIndex;
+  // Updates and resets hold the server lock. Queries read this value without taking the lock.
   private volatile long leaderCommit = RaftLog.INVALID_LOG_INDEX;
 
   private final CompletableFuture<RaftClientReply> dummySuccessReply;
@@ -88,20 +89,13 @@ class ReadRequestHandler {
     return state.getMemberId();
   }
 
-  synchronized void resetLeaderCommit() {
+  void resetLeaderCommit() {
     leaderCommit = RaftLog.INVALID_LOG_INDEX;
   }
 
-  void updateLeaderCommit(RaftPeerId id, long term, long index) {
-    // Snapshot installation may already have raised the local commit index above this advertisement.
-    if (!useRepliedIndex || index <= leaderCommit) {
-      return;
-    }
-    synchronized (this) {
-      // An asynchronous append may finish after the leader changed.
-      if (term == state.getCurrentTerm() && id.equals(state.getLeaderId())) {
-        leaderCommit = Math.max(leaderCommit, index);
-      }
+  void updateLeaderCommit(long index) {
+    if (useRepliedIndex && index > leaderCommit) {
+      leaderCommit = index;
     }
   }
 
@@ -111,6 +105,8 @@ class ReadRequestHandler {
       leader.onReadCompleted();
       return;
     }
+    // Installing a snapshot can advance the follower's local commit index beyond the leader's effective commit index.
+    // Check the index advertised by the leader so a later read on another follower cannot return older state.
     final long submitted = state.getSubmittedApplyIndex();
     final long advertised = leaderCommit;
     if (submitted > advertised) {

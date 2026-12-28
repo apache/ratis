@@ -142,8 +142,6 @@ public class TestReadIndex {
     RaftServerConfigKeys.Read.ReadIndex.setType(properties, Type.REPLIED_INDEX);
     final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE, properties);
     final ServerState state = fixture.server.getState();
-    when(state.getLeaderId()).thenReturn(fixture.leaderId);
-    when(state.getCurrentTerm()).thenReturn(2L);
     when(state.getSubmittedApplyIndex()).thenReturn(10L);
     fixture.reads.getAppliedIndexConsumer().accept(10);
     fixture.reply.complete(fixture.successReply(9));
@@ -157,17 +155,19 @@ public class TestReadIndex {
     verify(fixture.stateMachine, never()).query(any());
     verify(state, never()).getSubmittedApplyIndex();
 
-    fixture.handler.updateLeaderCommit(fixture.leaderId, 2, 10);
-    fixture.handler.resetLeaderCommit();
-    fixture.handler.updateLeaderCommit(fixture.leaderId, 1, 10);
-    fixture.handler.updateLeaderCommit(RaftPeerId.valueOf("other"), 2, 10);
+    synchronized (fixture.server) {
+      fixture.handler.updateLeaderCommit(10);
+      fixture.handler.resetLeaderCommit();
+    }
     final CompletableFuture<Message> read = fixture.handler.readOnlyAsync(fixture.clientId,
         fixture.readType, query, Runnable::run);
     Assertions.assertInstanceOf(ReadException.class, Assertions.assertThrows(CompletionException.class,
         read::join).getCause());
 
-    fixture.handler.updateLeaderCommit(fixture.leaderId, 2, 10);
-    fixture.handler.updateLeaderCommit(fixture.leaderId, 2, 9);
+    synchronized (fixture.server) {
+      fixture.handler.updateLeaderCommit(10);
+      fixture.handler.updateLeaderCommit(9);
+    }
     Assertions.assertSame(Message.EMPTY, fixture.handler.readOnlyAsync(fixture.clientId,
         fixture.readType, query, Runnable::run).join());
   }

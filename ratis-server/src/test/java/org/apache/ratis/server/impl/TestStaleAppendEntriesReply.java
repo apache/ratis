@@ -18,6 +18,7 @@
 package org.apache.ratis.server.impl;
 
 import org.apache.ratis.BaseTest;
+import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto;
 import org.apache.ratis.proto.RaftProtos.AppendEntriesReplyProto.AppendResult;
@@ -34,6 +35,7 @@ import org.apache.ratis.server.RaftServerRpc;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.server.protocol.RaftServerProtocol.Op;
 import org.apache.ratis.server.raftlog.LogProtoUtils;
+import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.server.storage.RaftStorage;
 import org.apache.ratis.statemachine.impl.BaseStateMachine;
 import org.apache.ratis.util.CodeInjectionForTesting;
@@ -79,6 +81,8 @@ public class TestStaleAppendEntriesReply extends BaseTest {
       Assertions.assertEquals(expected, reply.getResult());
       Assertions.assertEquals(leaderTerm, follower.getState().getCurrentTerm());
       Assertions.assertEquals(leaderTerm, reply.getTerm());
+      Assertions.assertEquals(expected == AppendResult.SUCCESS ? 0L : RaftLog.INVALID_LOG_INDEX,
+          RaftTestUtil.getDeclaredField(follower.getReadRequestHandler(), "leaderCommit"));
     }
   }
 
@@ -94,6 +98,7 @@ public class TestStaleAppendEntriesReply extends BaseTest {
     try (RaftServerImpl follower = newServer(group, storageVolume)) {
       follower.start();
       final long oldTerm = 1L;
+      final ReadRequestHandler reads = follower.getReadRequestHandler();
       // Move the follower to term 1 under LEADER and confirm a normal append succeeds.
       Assertions.assertEquals(AppendResult.SUCCESS,
           follower.appendEntries(appendEntries(group, oldTerm, 0, 0)).getResult());
@@ -103,15 +108,19 @@ public class TestStaleAppendEntriesReply extends BaseTest {
       CodeInjectionForTesting.put(RaftServerImpl.APPEND_ENTRIES_BEFORE_APPEND_LOG, blocker);
       final CompletableFuture<AppendEntriesReplyProto> replyFuture;
       try {
-        replyFuture = follower.appendEntriesAsync(appendEntries(group, oldTerm, 1, 1, TermIndex.valueOf(oldTerm, 0)));
+        replyFuture = follower.appendEntriesAsync(appendEntries(group, oldTerm, 1, 1, TermIndex.valueOf(oldTerm, 0))
+            .toBuilder().setLeaderCommit(1).build());
         Assertions.assertTrue(blocker.awaitBlocked(10, TimeUnit.SECONDS),
             "follower did not reach the accepted-before-append window");
+        Assertions.assertEquals(1L, RaftTestUtil.getDeclaredField(reads, "leaderCommit"));
+        Assertions.assertEquals(0L, follower.getRaftLog().getLastCommittedIndex());
 
         // The follower moves to a higher term before the append completes, as it would
         // after granting a higher-term vote. (A direct requestVote is rejected here because
         // the follower's leader-lease still considers LEADER valid within the RPC timeout.)
         follower.changeToFollowerAndPersistMetadata(oldTerm + 1, true, Op.REQUEST_VOTE).join();
         Assertions.assertEquals(oldTerm + 1, follower.getState().getCurrentTerm());
+        Assertions.assertEquals(RaftLog.INVALID_LOG_INDEX, RaftTestUtil.getDeclaredField(reads, "leaderCommit"));
       } finally {
         blocker.release();
         CodeInjectionForTesting.remove(RaftServerImpl.APPEND_ENTRIES_BEFORE_APPEND_LOG);
@@ -120,6 +129,7 @@ public class TestStaleAppendEntriesReply extends BaseTest {
       // The in-flight append completes after the vote: it must reply NOT_LEADER
       // with the current (higher) term, not a stale SUCCESS.
       final AppendEntriesReplyProto reply = replyFuture.get(10, TimeUnit.SECONDS);
+      Assertions.assertEquals(RaftLog.INVALID_LOG_INDEX, RaftTestUtil.getDeclaredField(reads, "leaderCommit"));
       Assertions.assertEquals(AppendResult.NOT_LEADER, reply.getResult(),
           "expected NOT_LEADER after the term advanced, got: " + reply.getResult());
       Assertions.assertEquals(oldTerm + 1, reply.getTerm(),
@@ -165,6 +175,8 @@ public class TestStaleAppendEntriesReply extends BaseTest {
 
   private static RaftServerImpl newServer(RaftGroup group, File storageVolume) throws IOException {
     final RaftProperties properties = new RaftProperties();
+    RaftServerConfigKeys.Read.setOption(properties, RaftServerConfigKeys.Read.Option.LINEARIZABLE);
+    RaftServerConfigKeys.Read.ReadIndex.setType(properties, RaftServerConfigKeys.Read.ReadIndex.Type.REPLIED_INDEX);
     RaftServerConfigKeys.setStorageDir(properties, Collections.singletonList(storageVolume));
     RaftServerConfigKeys.Rpc.setTimeoutMin(properties, TimeDuration.valueOf(60, TimeUnit.SECONDS));
     RaftServerConfigKeys.Rpc.setTimeoutMax(properties, TimeDuration.valueOf(61, TimeUnit.SECONDS));
