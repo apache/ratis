@@ -30,6 +30,7 @@ import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftGroupMemberId;
 import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.protocol.exceptions.ReadException;
 import org.apache.ratis.protocol.exceptions.ResourceUnavailableException;
 import org.apache.ratis.server.DivisionInfo;
 import org.apache.ratis.server.RaftServerRpc;
@@ -205,6 +206,32 @@ class TestReadIndexRouting {
     Assertions.assertEquals(20L, read.get(5, TimeUnit.SECONDS));
     verify(leader).getReadIndex(null);
     verify(routing.rpc, times(0)).readIndexAsync(any());
+  }
+
+  @Test
+  void testSnapshotInstallationStartsBeforeDispatch() throws Exception {
+    final Routing routing = new Routing(RaftClientRequest.readRequestType().getRead(), 1);
+    when(routing.role.getCurrentRole()).thenReturn(RaftPeerRole.FOLLOWER);
+    final SnapshotInstallationHandler snapshot = routing.server.getSnapshotInstallationHandler();
+    final CompletableFuture<Long> read = routing.handler.readIndexAsync(routing.clientId, routing.readRequestType);
+    Assertions.assertFalse(read.isDone());
+
+    when(snapshot.getInProgressInstallSnapshotIndex()).thenReturn(10L);
+    while (!routing.tasks.isEmpty()) {
+      routing.tasks.remove().run();
+    }
+    final ExecutionException failure = Assertions.assertThrows(ExecutionException.class,
+        () -> read.get(5, TimeUnit.SECONDS));
+    Assertions.assertInstanceOf(ReadException.class, failure.getCause());
+    verify(routing.rpc, times(0)).readIndexAsync(any());
+
+    when(snapshot.getInProgressInstallSnapshotIndex()).thenReturn(RaftLog.INVALID_LOG_INDEX);
+    routing.reads.getAppliedIndexConsumer().accept(10);
+    final CompletableFuture<Long> next = routing.handler.readIndexAsync(routing.clientId, routing.readRequestType);
+    while (!routing.tasks.isEmpty()) {
+      routing.tasks.remove().run();
+    }
+    Assertions.assertEquals(10L, next.get(5, TimeUnit.SECONDS));
   }
 
   @Test

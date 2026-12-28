@@ -147,22 +147,24 @@ class ReadRequestHandler {
 
   private CompletableFuture<ReadIndexReplyProto> sendReadIndexAsync(
       ClientId clientId, ReadRequestTypeProto readRequestType) {
-    final ReadException readException = getReadExceptionIfInstallingSnapshot("to send readIndex request");
-    if (readException != null) {
-      return JavaUtils.completeExceptionally(readException);
-    }
     // A batched ReadIndex carries only one client ID. Read-after-write requests retain
     // their own write-index checks and bypass batching, including global read-after-write.
     if (readIndexBatching != null
         && server.getRole().getCurrentRole() == RaftPeerRole.FOLLOWER
         && !readRequestType.getReadAfterWriteConsistent()) {
-      return readIndexBatching.submit(clientId, readRequestType);
+      // Reject before admission. Snapshot installation can also start while the batch is queued.
+      final ReadException ex = getReadExceptionIfInstallingSnapshot("to send readIndex request");
+      return ex != null ? JavaUtils.completeExceptionally(ex) : readIndexBatching.submit(clientId, readRequestType);
     }
     return sendReadIndexAsyncImpl(clientId, readRequestType);
   }
 
   private CompletableFuture<ReadIndexReplyProto> sendReadIndexAsyncImpl(
       ClientId clientId, ReadRequestTypeProto readRequestType) {
+    final ReadException ex = getReadExceptionIfInstallingSnapshot("to send readIndex request");
+    if (ex != null) {
+      return JavaUtils.completeExceptionally(ex);
+    }
     RaftPeerId leaderId = server.getInfo().getLeaderId();
     if (server.getId().equals(leaderId)) {
       // Promotion may race with routing or a queued batch. Recheck under the role transition monitor.
