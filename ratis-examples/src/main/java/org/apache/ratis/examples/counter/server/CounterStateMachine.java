@@ -34,6 +34,7 @@ import org.apache.ratis.statemachine.impl.SimpleStateMachineStorage;
 import org.apache.ratis.statemachine.impl.SingleFileSnapshotInfo;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
+import org.apache.ratis.util.AtomicFileOutputStream;
 import org.apache.ratis.util.IOUtils;
 import org.apache.ratis.util.JavaUtils;
 import org.apache.ratis.util.MD5FileUtil;
@@ -54,13 +55,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A {@link org.apache.ratis.statemachine.StateMachine} implementation for the {@link CounterServer}.
- * This class maintain a {@link AtomicInteger} object as a state and accept two commands:
+ * This class stores the counter in an {@link AtomicInteger} and accepts two commands.
  * <p>
  * - {@link CounterCommand#GET} is a readonly command
  *   which is handled by the {@link #query(Message)} method.
  * <p>
  * - {@link CounterCommand#INCREMENT} is a transactional command
  *   which is handled by the {@link #applyTransaction(TransactionContext)} method.
+ * <p>
+ * A stale read can see its minimum index before an increment or snapshot restore updates the counter.
+ * The query takes the same lock as both updates so it waits for the corresponding value.
  */
 public class CounterStateMachine extends BaseStateMachine {
   /** The state of the {@link CounterStateMachine}. */
@@ -139,13 +143,14 @@ public class CounterStateMachine extends BaseStateMachine {
   }
 
   /**
-   * Simply load the latest snapshot.
+   * Load the latest snapshot before resuming the state machine.
    *
    * @throws IOException if it fails to load the state.
    */
   @Override
   public void reinitialize() throws IOException {
     load(storage.loadLatestSnapshot());
+    super.reinitialize();
   }
 
   @Override
@@ -177,9 +182,9 @@ public class CounterStateMachine extends BaseStateMachine {
   }
 
   void saveSnapshot(CounterState state, File snapshotFile) throws IOException {
-    //write the counter value into the snapshot file
+    // A crash during a rewrite must leave the previous snapshot at this index intact.
     try (ObjectOutputStream out = new ObjectOutputStream(new BufferedOutputStream(
-        Files.newOutputStream(snapshotFile.toPath())))) {
+        new AtomicFileOutputStream(snapshotFile)))) {
       out.writeInt(state.getCounter());
     }
 
@@ -231,10 +236,10 @@ public class CounterStateMachine extends BaseStateMachine {
    * Process {@link CounterCommand#GET}, which gets the counter value.
    *
    * @param request the GET request
-   * @return a {@link Message} containing the current counter value as a {@link String}.
+   * @return a {@link Message} containing the current counter value as a four-byte integer.
    */
   @Override
-  public CompletableFuture<Message> query(Message request) {
+  public synchronized CompletableFuture<Message> query(Message request) {
     if (!CounterCommand.GET.matches(request)) {
       return JavaUtils.completeExceptionally(new IllegalArgumentException("Invalid Command: " + request));
     }
@@ -264,7 +269,6 @@ public class CounterStateMachine extends BaseStateMachine {
   @Override
   public CompletableFuture<Message> applyTransaction(TransactionContext trx) {
     final LogEntryProto entry = trx.getLogEntry();
-    //increment the counter and update term-index
     final TermIndex termIndex = TermIndex.valueOf(entry);
     final int incremented = incrementCounter(termIndex);
 
