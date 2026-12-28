@@ -56,10 +56,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
-import static org.apache.ratis.examples.register.RegisterStateMachine.newCasRequest;
-import static org.apache.ratis.examples.register.RegisterStateMachine.newGetRequest;
-import static org.apache.ratis.examples.register.RegisterStateMachine.newPutRequest;
-import static org.apache.ratis.examples.register.RegisterStateMachine.parseReply;
+import static org.apache.ratis.examples.register.RegisterClient.newCasRequest;
+import static org.apache.ratis.examples.register.RegisterClient.newGetRequest;
+import static org.apache.ratis.examples.register.RegisterClient.newPutRequest;
+import static org.apache.ratis.examples.register.RegisterClient.parseReply;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -70,15 +70,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class TestRegisterStateMachine extends BaseTest {
   private long index;
 
-  @Test
-  public void testProtobufGet() throws Exception {
-    final RegisterRequestProto request = RegisterRequestProto.newBuilder().setKey("x")
-        .setGet(RegisterRequestProto.Get.getDefaultInstance()).build();
-    final Message reply = new RegisterStateMachine().query(Message.valueOf(request)).join();
-    assertEquals(RegisterReplyProto.newBuilder().setValue("").setVersion(0).setSuccess(true).build(),
-        RegisterReplyProto.parseFrom(Message.toByteString(reply)));
-  }
-
   private TransactionContext start(RegisterStateMachine state, Message message) throws Exception {
     final RaftClientRequest request = RaftClientRequest.newBuilder().setClientId(ClientId.randomId())
         .setServerId(RaftPeerId.valueOf("s0")).setGroupId(RaftGroupId.randomId()).setCallId(1)
@@ -86,12 +77,58 @@ public class TestRegisterStateMachine extends BaseTest {
     return state.startTransaction(request);
   }
 
-  private RegisterReplyProto apply(RegisterStateMachine state, RegisterRequestProto request) {
+  private TransactionContext committed(RegisterStateMachine state, ByteString data) {
     final LogEntryProto entry = LogEntryProto.newBuilder().setTerm(1).setIndex(++index)
-        .setStateMachineLogEntry(StateMachineLogEntryProto.newBuilder()
-            .setLogData(request.toByteString())).build();
-    return parseReply(state.applyTransaction(TransactionContext.newBuilder()
-        .setStateMachine(state).setServerRole(RaftPeerRole.FOLLOWER).setLogEntry(entry).build()).join());
+        .setStateMachineLogEntry(StateMachineLogEntryProto.newBuilder().setLogData(data)).build();
+    return state.startTransaction(entry, RaftPeerRole.FOLLOWER);
+  }
+
+  private RegisterReplyProto apply(RegisterStateMachine state, RegisterRequestProto request) {
+    return parseReply(state.applyTransaction(committed(state, request.toByteString())).join());
+  }
+
+  @Test
+  public void testLeaderAndFollowerApplyTheSameWrite() throws Exception {
+    final RegisterStateMachine leader = new RegisterStateMachine();
+    final RegisterStateMachine follower = new RegisterStateMachine();
+    final RegisterRequestProto request = newCasRequest("x", "A", 0);
+    final TransactionContext transaction = start(leader, Message.valueOf(request));
+    assertEquals(request, transaction.getStateMachineContext());
+    final LogEntryProto entry = transaction.initLogEntry(1, ++index);
+    final RegisterReplyProto reply = parseReply(leader.applyTransaction(transaction).join());
+    assertTrue(reply.getSuccess());
+    final TransactionContext replay = follower.startTransaction(entry, RaftPeerRole.FOLLOWER);
+    assertEquals(reply, parseReply(follower.applyTransaction(replay).join()));
+  }
+
+  @Test
+  public void testCommittedGetAdvancesIndexWithoutChangingState() {
+    final RegisterStateMachine state = new RegisterStateMachine();
+    final RegisterReplyProto before = apply(state, newPutRequest("x", "A"));
+    final RegisterRequestProto get = newGetRequest("x");
+    final TransactionContext transaction = committed(state, get.toByteString());
+    final CompletionException error = assertThrows(CompletionException.class,
+        () -> state.applyTransaction(transaction).join());
+    assertTrue(error.getCause() instanceof IllegalArgumentException);
+    assertEquals(TermIndex.valueOf(transaction.getLogEntry()), state.getLastAppliedTermIndex());
+    assertEquals(before, parseReply(state.query(Message.valueOf(get)).join()));
+    assertTrue(apply(state, newCasRequest("x", "B", before.getVersion())).getSuccess());
+  }
+
+  @Test
+  public void testInvalidCommittedWritesFailBeforeAdvancingIndex() {
+    final RegisterStateMachine state = new RegisterStateMachine();
+    apply(state, newPutRequest("x", "A"));
+    final TermIndex applied = state.getLastAppliedTermIndex();
+    final RegisterRequestProto.Builder request = RegisterRequestProto.newBuilder().setKey("x");
+    // Encode an unknown operation as an empty protobuf message in field 5.
+    final ByteString unknown = request.build().toByteString().concat(ByteString.copyFrom(new byte[]{0x2a, 0}));
+    for (ByteString data : new ByteString[]{ByteString.copyFromUtf8("invalid"), unknown,
+        request.setPut(RegisterRequestProto.Put.getDefaultInstance()).build().toByteString()}) {
+      final TransactionContext transaction = committed(state, data);
+      assertThrows(IllegalArgumentException.class, () -> state.applyTransaction(transaction));
+      assertEquals(applied, state.getLastAppliedTermIndex());
+    }
   }
 
   @Test
@@ -104,7 +141,9 @@ public class TestRegisterStateMachine extends BaseTest {
   }
 
   @Test
-  public void testByteBufferRequest() {
+  public void testGetMissingKeyWithByteBuffer() throws Exception {
+    final RegisterRequestProto request = RegisterRequestProto.newBuilder().setKey("x")
+        .setGet(RegisterRequestProto.Get.getDefaultInstance()).build();
     final Message message = new Message() {
       @Override
       public boolean isByteBufferSupported() {
@@ -113,7 +152,7 @@ public class TestRegisterStateMachine extends BaseTest {
 
       @Override
       public ByteBuffer asReadOnlyByteBuffer() {
-        return newGetRequest("x").toByteString().asReadOnlyByteBuffer();
+        return request.toByteString().asReadOnlyByteBuffer();
       }
 
       @Override
@@ -121,7 +160,9 @@ public class TestRegisterStateMachine extends BaseTest {
         throw new UnsupportedOperationException();
       }
     };
-    assertTrue(parseReply(new RegisterStateMachine().query(message).join()).getSuccess());
+    final Message reply = new RegisterStateMachine().query(message).join();
+    assertEquals(RegisterReplyProto.newBuilder().setValue("").setVersion(0).setSuccess(true).build(),
+        RegisterReplyProto.parseFrom(Message.toByteString(reply)));
   }
 
   @ParameterizedTest(name = "stale={0}")
@@ -188,51 +229,23 @@ public class TestRegisterStateMachine extends BaseTest {
     assertTrue(accepted.getSuccess());
     assertEquals("C", accepted.getValue());
     assertEquals(4, accepted.getVersion());
-    final RegisterReplyProto other = parseReply(
-        state.query(Message.valueOf(newGetRequest("y"))).join());
+    final RegisterReplyProto other = parseReply(state.query(Message.valueOf(newGetRequest("y"))).join());
     assertEquals("", other.getValue());
     assertEquals(0, other.getVersion());
   }
 
   @ParameterizedTest(name = "existing={0}")
   @ValueSource(booleans = {false, true})
-  public void testQuerySucceedsAfterRejectedCas(boolean existing) {
+  public void testRejectedCasLeavesRegisterUnchanged(boolean existing) {
     final RegisterStateMachine state = new RegisterStateMachine();
-    final String value = existing? "A" : "";
-    final long version = existing? 1 : 0;
     if (existing) {
-      apply(state, newPutRequest("x", value));
+      apply(state, newPutRequest("x", "A"));
     }
-
-    final RegisterReplyProto rejected = apply(state,
-        newCasRequest("x", "rejected", version + 1));
-    assertFalse(rejected.getSuccess());
-    assertEquals(value, rejected.getValue());
-    assertEquals(version, rejected.getVersion());
-
-    final RegisterReplyProto read = parseReply(
-        state.query(Message.valueOf(newGetRequest("x"))).join());
-    assertTrue(read.getSuccess());
-    assertEquals(value, read.getValue());
-    assertEquals(version, read.getVersion());
-
-    final RegisterReplyProto accepted = apply(state,
-        newCasRequest("x", "accepted", version));
-    assertTrue(accepted.getSuccess());
-    assertEquals("accepted", accepted.getValue());
-    assertEquals(version + 1, accepted.getVersion());
-    assertFalse(rejected.getSuccess());
-    assertEquals(value, rejected.getValue());
-    assertEquals(version, rejected.getVersion());
-  }
-
-  @Test
-  public void testMalformedReplyIsRejected() {
-    final RegisterReplyProto.Builder reply = RegisterReplyProto.newBuilder().setValue("").setVersion(0);
-    assertThrows(IllegalArgumentException.class, () -> parseReply(Message.valueOf(reply.build())));
-    assertThrows(IllegalArgumentException.class, () -> parseReply(Message.valueOf(reply.setSuccess(true)
-        .setVersion(-1).build())));
-    assertThrows(IllegalArgumentException.class, () -> parseReply(Message.valueOf("invalid")));
+    final Message get = Message.valueOf(newGetRequest("x"));
+    final RegisterReplyProto before = parseReply(state.query(get).join());
+    final RegisterReplyProto rejected = apply(state, newCasRequest("x", "rejected", before.getVersion() + 1));
+    assertEquals(before.toBuilder().setSuccess(false).build(), rejected);
+    assertEquals(before, parseReply(state.query(get).join()));
   }
 
   static Stream<RegisterRequestProto> invalidWrites() {
@@ -279,28 +292,6 @@ public class TestRegisterStateMachine extends BaseTest {
   }
 
   @Test
-  public void testRequestFactoriesRejectInvalidArguments() {
-    assertThrows(IllegalArgumentException.class, () -> newGetRequest(""));
-    assertThrows(IllegalArgumentException.class, () -> newPutRequest("", "A"));
-    assertThrows(IllegalArgumentException.class, () -> newCasRequest("", "A", 0));
-    assertThrows(IllegalArgumentException.class, () -> newCasRequest("x", "A", -1));
-    assertThrows(NullPointerException.class, () -> newGetRequest(null));
-    assertThrows(NullPointerException.class, () -> newPutRequest(null, "A"));
-    assertThrows(NullPointerException.class, () -> newCasRequest(null, "A", 0));
-    assertThrows(NullPointerException.class, () -> newPutRequest("x", null));
-    assertThrows(NullPointerException.class, () -> newCasRequest("x", null, 0));
-  }
-
-  @Test
-  public void testRequestsRejectUnpairedSurrogates() {
-    final String high = String.valueOf((char)0xd800);
-    final String low = String.valueOf((char)0xdc00);
-    assertThrows(IllegalArgumentException.class, () -> newGetRequest(high));
-    assertThrows(IllegalArgumentException.class, () -> newPutRequest("x", low));
-    assertThrows(IllegalArgumentException.class, () -> newCasRequest(low, "A", 0));
-  }
-
-  @Test
   @Timeout(30)
   public void testInvalidClientWriteDoesNotStopLaterTransactions() throws Exception {
     final RaftProperties properties = new RaftProperties();
@@ -309,22 +300,21 @@ public class TestRegisterStateMachine extends BaseTest {
     try (MiniRaftClusterWithGrpc cluster = MiniRaftClusterWithGrpc.FACTORY.newCluster(1, properties)) {
       cluster.start();
       final RaftPeerId leader = RaftTestUtil.waitForLeader(cluster).getId();
-      try (RaftClient client = cluster.createClient(leader)) {
-        final RegisterReplyProto first = parseReply(
-            client.io().send(Message.valueOf(newPutRequest("x", "A"))).getMessage());
+      final RaftClient raftClient = cluster.createClient(leader);
+      try (RegisterClient client = new RegisterClient(raftClient)) {
+        final RegisterReplyProto first = client.put("x", "A");
         assertEquals(1, first.getVersion());
         final RegisterRequestProto missingVersion = RegisterRequestProto.newBuilder().setKey("x")
             .setCas(RegisterRequestProto.Cas.newBuilder().setValue("B")).build();
         for (Message message : new Message[]{Message.valueOf("invalid"), Message.valueOf(newGetRequest("x")),
             Message.valueOf(missingVersion)}) {
-          assertThrows(StateMachineException.class, () -> client.io().send(message));
+          assertThrows(StateMachineException.class, () -> raftClient.io().send(message));
         }
-        final RegisterReplyProto next = parseReply(
-            client.io().send(Message.valueOf(newCasRequest("x", "B", first.getVersion()))).getMessage());
+        final RegisterReplyProto next = client.cas("x", "B", first.getVersion());
         assertTrue(next.getSuccess());
         assertEquals(2, next.getVersion());
-        final RegisterReplyProto read = parseReply(
-            client.io().sendReadOnly(Message.valueOf(newGetRequest("x"))).getMessage());
+        assertFalse(client.cas("x", "C", first.getVersion()).getSuccess());
+        final RegisterReplyProto read = client.get("x");
         assertEquals("B", read.getValue());
         assertEquals(next.getVersion(), read.getVersion());
       }
