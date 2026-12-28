@@ -39,7 +39,7 @@ import java.util.function.BiFunction;
 
 /**
  * Opportunistically batches ReadIndex requests, also known as natural batching or smart batching
- * (see "References"). The caller batches only plain follower reads; read-after-write requests and
+ * (see "References"). The caller batches only plain reads on followers and listeners; read-after-write requests and
  * leader-local reads bypass batching.
  *
  * <p>Pending reads schedule a drain when an RPC slot is available. There is no deliberate

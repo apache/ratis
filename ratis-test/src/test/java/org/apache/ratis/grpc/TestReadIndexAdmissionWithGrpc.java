@@ -40,8 +40,9 @@ import org.apache.ratis.util.CodeInjectionForTesting;
 import org.apache.ratis.util.JavaUtils;
 import org.apache.ratis.util.TimeDuration;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -59,10 +60,10 @@ import static org.apache.ratis.server.impl.RaftServerTestUtil.readOnlyAsync;
 public class TestReadIndexAdmissionWithGrpc extends BaseTest {
   private static final int WAIT_SECONDS = 10;
 
-  private static CompletableFuture<RaftClientReply> sendReadOnly(RaftClient client, RaftPeerId followerId) {
+  private static CompletableFuture<RaftClientReply> sendReadOnly(RaftClient client, RaftPeerId serverId) {
     final RaftClientRequest request = RaftClientRequest.newBuilder()
         .setClientId(client.getId())
-        .setServerId(followerId)
+        .setServerId(serverId)
         .setGroupId(client.getGroupId())
         .setCallId(CallId.getAndIncrement())
         .setMessage(QUERY)
@@ -73,9 +74,10 @@ public class TestReadIndexAdmissionWithGrpc extends BaseTest {
     return client.getClientRpc().sendRequestAsync(request);
   }
 
-  @Test
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   @Timeout(value = 60, unit = TimeUnit.SECONDS)
-  public void testFollowerReadIndexAdmission() throws Exception {
+  public void testReadIndexAdmission(boolean listener) throws Exception {
     final RaftProperties properties = new RaftProperties();
     properties.setClass(MiniRaftCluster.STATEMACHINE_CLASS_KEY, CounterStateMachine.class, StateMachine.class);
     RaftServerConfigKeys.Read.setOption(properties, RaftServerConfigKeys.Read.Option.LINEARIZABLE);
@@ -88,45 +90,43 @@ public class TestReadIndexAdmissionWithGrpc extends BaseTest {
     final CountDownLatch dispatched = new CountDownLatch(1);
     final CountDownLatch release = new CountDownLatch(1);
     final AtomicBoolean holdFirst = new AtomicBoolean(true);
-    try (MiniRaftClusterWithGrpc cluster = MiniRaftClusterWithGrpc.FACTORY.newCluster(3, properties)) {
+    try (MiniRaftClusterWithGrpc cluster = MiniRaftClusterWithGrpc.FACTORY.newCluster(3, listener ? 1 : 0, properties)) {
       cluster.start();
       final RaftPeerId leaderId = RaftTestUtil.waitForLeader(cluster).getId();
       final List<RaftServer.Division> followers = cluster.getFollowers();
       Assertions.assertEquals(2, followers.size());
-      final RaftServer.Division follower = followers.get(0);
-      final RaftPeerId followerId = follower.getId();
+      final RaftServer.Division target = listener ? cluster.getListeners().get(0) : followers.get(0);
+      final RaftPeerId targetId = target.getId();
       final ReadRequestTypeProto readType = RaftClientRequest.readRequestType().getRead();
 
       try (RaftClient leaderClient = cluster.createClient(leaderId);
-           RaftClient followerClient = cluster.createClient(followerId)) {
+           RaftClient client = cluster.createClient(targetId)) {
         assertReplyExact(1, leaderClient.async().send(INCREMENT).get(WAIT_SECONDS, TimeUnit.SECONDS));
         CodeInjectionForTesting.put(GrpcServicesImpl.GRPC_SEND_SERVER_REQUEST, (local, remote, args) -> {
-          if (!followerId.equals(local) || args.length == 0 || !(args[0] instanceof ReadIndexRequestProto)
+          if (!targetId.equals(local) || args.length == 0 || !(args[0] instanceof ReadIndexRequestProto)
               || !holdFirst.compareAndSet(true, false)) {
             return false;
           }
           dispatched.countDown();
           try {
-            Assertions.assertTrue(release.await(30, TimeUnit.SECONDS), "Timed out holding follower ReadIndex");
+            Assertions.assertTrue(release.await(30, TimeUnit.SECONDS), "Timed out holding ReadIndex");
           } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted holding follower ReadIndex", e);
+            throw new IllegalStateException("Interrupted holding ReadIndex", e);
           }
           return true;
         });
         try {
-          final CompletableFuture<Message> accepted =
-              readOnlyAsync(follower, followerClient.getId(), readType, QUERY, null);
+          final CompletableFuture<Message> accepted = readOnlyAsync(target, client.getId(), readType, QUERY, null);
           Assertions.assertTrue(dispatched.await(WAIT_SECONDS, TimeUnit.SECONDS), "ReadIndex was not dispatched");
           Assertions.assertFalse(accepted.isDone(), "The first read must remain admitted while dispatch is held");
 
-          final CompletableFuture<Message> rejected =
-              readOnlyAsync(follower, followerClient.getId(), readType, QUERY, null);
+          final CompletableFuture<Message> rejected = readOnlyAsync(target, client.getId(), readType, QUERY, null);
           final ExecutionException exception = Assertions.assertThrows(ExecutionException.class,
               () -> rejected.get(WAIT_SECONDS, TimeUnit.SECONDS));
           Assertions.assertInstanceOf(ResourceUnavailableException.class, exception.getCause());
 
-          final CompletableFuture<RaftClientReply> overloaded = sendReadOnly(followerClient, followerId);
+          final CompletableFuture<RaftClientReply> overloaded = sendReadOnly(client, targetId);
           final ExecutionException rpcException = Assertions.assertThrows(ExecutionException.class,
               () -> overloaded.get(WAIT_SECONDS, TimeUnit.SECONDS));
           Assertions.assertInstanceOf(ResourceUnavailableException.class, rpcException.getCause());
@@ -134,7 +134,7 @@ public class TestReadIndexAdmissionWithGrpc extends BaseTest {
 
           // Admission is per division, and the injection must leave other follower reads and heartbeats alone.
           Assertions.assertEquals("1",
-              readOnlyAsync(followers.get(1), followerClient.getId(), readType, QUERY, null)
+              readOnlyAsync(followers.get(1), client.getId(), readType, QUERY, null)
                   .get(WAIT_SECONDS, TimeUnit.SECONDS).getContent().toStringUtf8());
 
           release.countDown();
@@ -142,10 +142,10 @@ public class TestReadIndexAdmissionWithGrpc extends BaseTest {
           // A member future may complete just before the batch completion task releases admission capacity.
           JavaUtils.attempt(() -> {
             // An overload closes the raw RPC stream; each recovery attempt needs a fresh client.
-            try (RaftClient recoveryClient = cluster.createClient(followerId)) {
-              assertReplyExact(1, sendReadOnly(recoveryClient, followerId).get(WAIT_SECONDS, TimeUnit.SECONDS));
+            try (RaftClient recoveryClient = cluster.createClient(targetId)) {
+              assertReplyExact(1, sendReadOnly(recoveryClient, targetId).get(WAIT_SECONDS, TimeUnit.SECONDS));
             }
-          }, 10, HUNDRED_MILLIS, "follower ReadIndex admission recovery", LOG);
+          }, 10, HUNDRED_MILLIS, "ReadIndex admission recovery", LOG);
         } finally {
           CodeInjectionForTesting.remove(GrpcServicesImpl.GRPC_SEND_SERVER_REQUEST);
           release.countDown();

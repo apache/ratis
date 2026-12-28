@@ -41,7 +41,7 @@ import org.apache.ratis.statemachine.StateMachine;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -143,28 +143,29 @@ class TestReadIndexRouting {
   }
 
   @ParameterizedTest
-  @EnumSource(value = RaftPeerRole.class, names = {"FOLLOWER", "CANDIDATE", "LISTENER"})
-  void testOnlyFollowersAreBatched(RaftPeerRole currentRole) throws Exception {
+  @CsvSource({"FOLLOWER, 1", "LISTENER, 1", "CANDIDATE, 2"})
+  void testBatchingByRole(RaftPeerRole currentRole, int expectedRpcs) throws Exception {
     final Routing routing = new Routing();
     when(routing.role.getCurrentRole()).thenReturn(currentRole);
-    final CompletableFuture<ReadIndexReplyProto> reply = routing.send("sendReadIndexAsync");
+    routing.reads.getAppliedIndexConsumer().accept(10);
+    final CompletableFuture<Long> first = routing.handler.readIndexAsync(routing.clientId, routing.readRequestType);
+    final CompletableFuture<Long> second = routing.handler.readIndexAsync(ClientId.randomId(), routing.readRequestType);
 
-    final boolean batched = currentRole == RaftPeerRole.FOLLOWER;
-    Assertions.assertEquals(batched ? 1 : 0, routing.tasks.size());
-    verify(routing.rpc, times(batched ? 0 : 1)).readIndexAsync(any());
     while (!routing.tasks.isEmpty()) {
       routing.tasks.remove().run();
     }
-    Assertions.assertEquals(10, reply.get(5, TimeUnit.SECONDS).getReadIndex());
+    verify(routing.rpc, times(expectedRpcs)).readIndexAsync(any());
+    Assertions.assertEquals(10L, first.get(5, TimeUnit.SECONDS));
+    Assertions.assertEquals(10L, second.get(5, TimeUnit.SECONDS));
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void testReadAfterWriteBypassesFullBatch(boolean global) throws Exception {
+  @CsvSource({"FOLLOWER, false", "FOLLOWER, true", "LISTENER, false", "LISTENER, true"})
+  void testReadAfterWriteBypassesFullBatch(RaftPeerRole currentRole, boolean global) throws Exception {
     final ReadRequestTypeProto readRequestType = RaftClientRequest.readAfterWriteConsistentRequestType().getRead()
         .toBuilder().setGlobal(global).build();
     final Routing routing = new Routing(RaftClientRequest.readRequestType().getRead(), 1);
-    when(routing.role.getCurrentRole()).thenReturn(RaftPeerRole.FOLLOWER);
+    when(routing.role.getCurrentRole()).thenReturn(currentRole);
     final CompletableFuture<ReadIndexReplyProto> queued = routing.send("sendReadIndexAsync");
 
     final CompletableFuture<ReadIndexReplyProto> bypass =

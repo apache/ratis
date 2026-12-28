@@ -183,7 +183,7 @@ if it fails to receive any RPC responses from this peer within this specified ti
   
 * `Read.Option.LINEARIZABLE` - Use ReadIndex (see Raft Paper section 6.4):
   * It provides linearizability.
-  * All the leader and the followers can serve read requests.
+  * The leader, followers, and listeners can serve read requests.
 
 --------------------------------------------------------------------------------
 
@@ -271,7 +271,7 @@ but there are tradeoffs (e.g. Write and Read performance) between different type
 
 | **Property**    | `raft.server.read.read-index.batch.enabled`                                       |
 |:----------------|:----------------------------------------------------------------------------------|
-| **Description** | whether to batch follower-to-leader ReadIndex RPCs for plain linearizable reads    |
+| **Description** | whether followers and listeners batch ReadIndex RPCs for plain linearizable reads |
 | **Type**        | boolean                                                                           |
 | **Default**     | false                                                                             |
 
@@ -287,11 +287,11 @@ but there are tradeoffs (e.g. Write and Read performance) between different type
 | **Type**        | positive int                                     |
 | **Default**     | 1                                                |
 
-When ReadIndex batching is enabled, a follower batches plain linearizable read
-requests opportunistically and sends a single ReadIndex request for all reads
-already queued when the batch is drained. The queue is detached before sending,
-so later arrivals belong to another batch. The follower does not wait to fill a
-batch. Read-after-write requests bypass batching so that the leader can evaluate
+When ReadIndex batching is enabled, each follower or listener sends a single
+ReadIndex request to the leader for all plain linearizable reads queued when
+the batch is drained. The queue is detached before sending, so later arrivals
+belong to another batch. There is no wait to fill a batch.
+Read-after-write requests bypass batching so that the leader can evaluate
 each request's client-specific write index.
 
 Each division uses a single worker to dispatch asynchronous ReadIndex RPCs.

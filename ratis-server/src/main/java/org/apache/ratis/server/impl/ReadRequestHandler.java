@@ -149,9 +149,11 @@ class ReadRequestHandler {
       ClientId clientId, ReadRequestTypeProto readRequestType) {
     // A batched ReadIndex carries only one client ID. Read-after-write requests retain
     // their own write-index checks and bypass batching, including global read-after-write.
-    if (readIndexBatching != null
-        && server.getRole().getCurrentRole() == RaftPeerRole.FOLLOWER
-        && !readRequestType.getReadAfterWriteConsistent()) {
+    if (readIndexBatching == null || readRequestType.getReadAfterWriteConsistent()) {
+      return sendReadIndexAsyncImpl(clientId, readRequestType);
+    }
+    final RaftPeerRole role = server.getRole().getCurrentRole();
+    if (role == RaftPeerRole.FOLLOWER || role == RaftPeerRole.LISTENER) {
       // Reject before admission. Snapshot installation can also start while the batch is queued.
       final ReadException ex = getReadExceptionIfInstallingSnapshot("to send readIndex request");
       return ex != null ? JavaUtils.completeExceptionally(ex) : readIndexBatching.submit(clientId, readRequestType);
