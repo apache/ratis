@@ -178,7 +178,6 @@ class AppendEntriesHandler {
     }
 
     final long commitIndex = effectiveCommitIndex(proto.getLeaderCommit(), previous, entries.size());
-    final long matchIndex = isHeartbeat? RaftLog.INVALID_LOG_INDEX: entries.get(entries.size() - 1).getIndex();
     return appendFuture.whenCompleteAsync((r, t) -> {
       if  (t != null) {
         LOG.warn("{}: appendEntries* failed: {}", getMemberId(), toLogEntryTermIndexString(entries), t);
@@ -206,6 +205,8 @@ class AppendEntriesHandler {
       if (updated) {
         server.updateCommitInfoCache();
       }
+      final long matchIndex = isHeartbeat ? getHeartbeatMatchIndex(previous)
+          : entries.get(entries.size() - 1).getIndex();
       final long nextIndex = isHeartbeat? state.getNextIndex(): matchIndex + 1;
       final AppendEntriesReplyProto reply = toAppendEntriesReplyProto(leaderId, getMemberId(),
           replyTerm, updated? commitIndex : state.getLog().getLastCommittedIndex(),
@@ -223,6 +224,18 @@ class AppendEntriesHandler {
               server.getId(), null, entries);
           return JavaUtils.allOf(state.getLog().append(entries));
         }, server.getServerExecutor());
+  }
+
+  /**
+   * A heartbeat can acknowledge the previous entry only if the follower has the same
+   * entry (index and term) and that entry has been flushed to storage.
+   */
+  private long getHeartbeatMatchIndex(TermIndex previous) {
+    if (previous == null || !state.containsTermIndex(previous)) {
+      return RaftLog.INVALID_LOG_INDEX;
+    }
+    final long index = previous.getIndex();
+    return state.getLog().getFlushIndex() >= index ? index : RaftLog.INVALID_LOG_INDEX;
   }
 
   private long checkInconsistentAppendEntries(TermIndex previous, List<LogEntryProto> entries) {
