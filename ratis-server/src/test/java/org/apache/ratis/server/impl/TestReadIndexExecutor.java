@@ -29,8 +29,8 @@ import org.apache.ratis.server.simulation.MiniRaftClusterWithSimulatedRpc;
 import org.apache.ratis.util.LifeCycle;
 import org.apache.ratis.util.TimeDuration;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.concurrent.CompletableFuture;
@@ -44,11 +44,12 @@ import java.util.concurrent.TimeoutException;
 
 class TestReadIndexExecutor extends BaseTest {
   @ParameterizedTest
-  @CsvSource({"1, false", "2, false", "1, true", "2, true"})
-  void testCloseFromBatchCompletion(int threadPoolSize, boolean closeServer) throws Exception {
+  @ValueSource(booleans = {false, true})
+  void testCloseFromBatchCompletion(boolean closeServer) throws Exception {
     final RaftProperties properties = new RaftProperties();
     RaftServerConfigKeys.Read.ReadIndex.Batch.setEnabled(properties, true);
-    RaftServerConfigKeys.Read.ReadIndex.Batch.setThreadPoolSize(properties, threadPoolSize);
+    RaftServerConfigKeys.ThreadPool.setClientCached(properties, false);
+    RaftServerConfigKeys.ThreadPool.setClientSize(properties, 1);
     RaftServerConfigKeys.setExecutorShutdownWait(properties, TimeDuration.valueOf(5, TimeUnit.SECONDS));
     try (MiniRaftClusterWithSimulatedRpc cluster = MiniRaftClusterWithSimulatedRpc.FACTORY.newCluster(1, properties)) {
       cluster.initServers();
@@ -60,12 +61,12 @@ class TestReadIndexExecutor extends BaseTest {
       final ExecutorService executor =
           (ExecutorService) RaftTestUtil.getDeclaredField(server.getReadRequestHandler(), "readIndexExecutor");
       final CountDownLatch release = new CountDownLatch(1);
-      for (int i = 0; i < threadPoolSize; i++) {
-        executor.submit(() -> {
-          release.await();
-          return null;
-        });
-      }
+      final Thread clientWorker = CompletableFuture.supplyAsync(Thread::currentThread, server.getClientExecutor())
+          .get(5, TimeUnit.SECONDS);
+      executor.submit(() -> {
+        release.await();
+        return null;
+      });
       final CompletableFuture<ReadIndexReplyProto> read =
           batching.submit(ClientId.randomId(), RaftClientRequest.readRequestType().getRead());
       final CompletableFuture<Void> closing = read.handle((reply, failure) -> {
@@ -74,6 +75,7 @@ class TestReadIndexExecutor extends BaseTest {
         } else {
           server.close();
         }
+        Assertions.assertSame(clientWorker, Thread.currentThread());
         return null;
       });
       release.countDown();
@@ -89,12 +91,10 @@ class TestReadIndexExecutor extends BaseTest {
     }
   }
 
-  @ParameterizedTest
-  @ValueSource(ints = {1, 2, 4})
-  void testBatchingDoesNotWaitForServerExecutor(int threadPoolSize) throws Exception {
+  @Test
+  void testBatchingDoesNotWaitForServerExecutor() throws Exception {
     final RaftProperties properties = new RaftProperties();
     RaftServerConfigKeys.Read.ReadIndex.Batch.setEnabled(properties, true);
-    RaftServerConfigKeys.Read.ReadIndex.Batch.setThreadPoolSize(properties, threadPoolSize);
     RaftServerConfigKeys.ThreadPool.setServerCached(properties, false);
     RaftServerConfigKeys.ThreadPool.setServerSize(properties, 1);
     try (MiniRaftClusterWithSimulatedRpc cluster = MiniRaftClusterWithSimulatedRpc.FACTORY.newCluster(1, properties)) {
@@ -142,7 +142,8 @@ class TestReadIndexExecutor extends BaseTest {
       if (enabled) {
         Assertions.assertNotNull(executor);
         final ThreadPoolExecutor pool = (ThreadPoolExecutor) executor;
-        Assertions.assertEquals(2, pool.getMaximumPoolSize());
+        Assertions.assertEquals(1, pool.getMaximumPoolSize());
+        Assertions.assertEquals(0, pool.getCorePoolSize(), "The idle dispatch worker should expire.");
         Assertions.assertEquals(0, pool.getPoolSize(), "Workers should be created lazily.");
       } else {
         Assertions.assertNull(executor);
@@ -164,33 +165,10 @@ class TestReadIndexExecutor extends BaseTest {
   }
 
   @ParameterizedTest
-  @ValueSource(ints = {1, 2, 4})
-  void testThreadPoolSizeIsReadAtCreation(int threadPoolSize) throws Exception {
+  @ValueSource(booleans = {false, true})
+  void testCloseSettlesQueuedReadsBeforeExecutorTermination(boolean failed) throws Exception {
     final RaftProperties properties = new RaftProperties();
     RaftServerConfigKeys.Read.ReadIndex.Batch.setEnabled(properties, true);
-    RaftServerConfigKeys.Read.ReadIndex.Batch.setThreadPoolSize(properties, threadPoolSize);
-    try (MiniRaftClusterWithSimulatedRpc cluster = MiniRaftClusterWithSimulatedRpc.FACTORY.newCluster(1, properties)) {
-      cluster.initServers();
-      final RaftServerImpl server = (RaftServerImpl) cluster.iterateDivisions().iterator().next();
-      server.getRole().setLeaderElectionPause(true);
-      cluster.start();
-      final ThreadPoolExecutor executor =
-          (ThreadPoolExecutor) RaftTestUtil.getDeclaredField(server.getReadRequestHandler(), "readIndexExecutor");
-      Assertions.assertEquals(threadPoolSize, executor.getCorePoolSize());
-      Assertions.assertEquals(threadPoolSize, executor.getMaximumPoolSize());
-      RaftServerConfigKeys.Read.ReadIndex.Batch.setThreadPoolSize(
-          server.getRaftServer().getProperties(), threadPoolSize + 1);
-      Assertions.assertEquals(threadPoolSize, executor.getCorePoolSize());
-      Assertions.assertEquals(threadPoolSize, executor.getMaximumPoolSize());
-    }
-  }
-
-  @ParameterizedTest
-  @CsvSource({"1, false", "2, false", "4, false", "1, true", "2, true", "4, true"})
-  void testCloseSettlesQueuedReadsBeforeExecutorTermination(int threadPoolSize, boolean failed) throws Exception {
-    final RaftProperties properties = new RaftProperties();
-    RaftServerConfigKeys.Read.ReadIndex.Batch.setEnabled(properties, true);
-    RaftServerConfigKeys.Read.ReadIndex.Batch.setThreadPoolSize(properties, threadPoolSize);
     try (MiniRaftClusterWithSimulatedRpc cluster = MiniRaftClusterWithSimulatedRpc.FACTORY.newCluster(1, properties)) {
       cluster.initServers();
       final RaftServerImpl server = (RaftServerImpl) cluster.iterateDivisions().iterator().next();
@@ -200,15 +178,13 @@ class TestReadIndexExecutor extends BaseTest {
           (ReadIndexBatching) RaftTestUtil.getDeclaredField(server.getReadRequestHandler(), "readIndexBatching");
       final ExecutorService executor =
           (ExecutorService) RaftTestUtil.getDeclaredField(server.getReadRequestHandler(), "readIndexExecutor");
-      final CountDownLatch started = new CountDownLatch(threadPoolSize);
+      final CountDownLatch started = new CountDownLatch(1);
       final CountDownLatch release = new CountDownLatch(1);
-      for (int i = 0; i < threadPoolSize; i++) {
-        executor.submit(() -> {
-          started.countDown();
-          release.await();
-          return null;
-        });
-      }
+      executor.submit(() -> {
+        started.countDown();
+        release.await();
+        return null;
+      });
       CompletableFuture<Void> closing = null;
       try {
         Assertions.assertTrue(started.await(5, TimeUnit.SECONDS));
@@ -234,7 +210,7 @@ class TestReadIndexExecutor extends BaseTest {
           Assertions.assertEquals(LifeCycle.State.CLOSING, server.getInfo().getLifeCycleState());
         } else {
           Assertions.assertThrows(TimeoutException.class, () -> closeFuture.get(100, TimeUnit.MILLISECONDS),
-              "Shutdown must wait for the dedicated workers.");
+              "Shutdown must wait for the dispatch worker.");
         }
       } finally {
         release.countDown();

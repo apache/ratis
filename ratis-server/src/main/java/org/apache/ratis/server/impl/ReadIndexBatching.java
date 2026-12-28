@@ -22,6 +22,7 @@ import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
 import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.ResourceUnavailableException;
+import org.apache.ratis.util.Daemon;
 import org.apache.ratis.util.JavaUtils;
 import org.apache.ratis.util.ResourceSemaphore;
 
@@ -43,9 +44,9 @@ import java.util.function.BiFunction;
  * (see "References"). The caller batches only plain follower reads; read-after-write requests and
  * leader-local reads bypass batching.
  *
- * <p>Pending reads schedule a drain when an in-flight batch slot is available. There is no deliberate
+ * <p>Pending reads schedule a drain when an RPC slot is available. There is no deliberate
  * batching interval or minimum batch size, but dispatch can still wait for executor availability or
- * a batch slot. Batching amortizes RPC costs across the reads collected before a drain runs; it does
+ * an RPC slot. Batching amortizes RPC costs across the reads collected before a drain runs; it does
  * not guarantee lower read latency.
  *
  * <p>A batch is a collection of pending read requests with immutable membership. Formation and dispatch
@@ -53,23 +54,22 @@ import java.util.function.BiFunction;
  * <ol>
  *   <li>Detach all currently pending reads into a batch. Later arrivals belong to a subsequent batch.</li>
  *   <li>Send one asynchronous ReadIndex request for the batch.</li>
- *   <li>When the request completes, schedule a separate task on the same dedicated executor to deliver
+ *   <li>When the request completes, release its RPC slot and schedule one task on the client executor to deliver
  *     its response or failure sequentially to the batch's ReadIndex futures.</li>
  * </ol>
  *
- * <p>Up to {@code maxInFlight} batches may overlap. A batch retains its slot until its completion task
- * finishes, including synchronous callbacks triggered by completing its futures. A later batch can
- * complete independently of an earlier delayed RPC; its response is not reused to complete other batches.
- * This concurrency does not isolate batches from delays in a shared transport.
+ * <p>Up to {@code maxInFlight} ReadIndex RPCs may overlap. The division's single dispatch worker does
+ * not wait for RPC responses or batch completion. Even with one RPC slot, batches may finish completing
+ * out of order. Each response applies only to its own batch.
  *
  * <p>Caveats:
  * <ol>
  *   <li>Size-one batches add bookkeeping and executor handoffs without reducing the number of RPCs.
  *     Increasing {@code maxInFlight} can reduce batching efficiency and increase leader and network work.</li>
- *   <li>All members share their batch's RPC delay or failure. With no free batch slots, subsequent reads
- *     remain queued until a batch finishes completing.</li>
- *   <li>Future completion is sequential, not atomic, and synchronous callbacks can occupy an executor
- *     worker for a long time, delaying other drain or completion tasks.</li>
+ *   <li>All members share their batch's RPC delay or failure. With no free RPC slots, subsequent reads
+ *     remain queued until an RPC finishes. Multiple RPCs may also share a delayed transport.</li>
+ *   <li>Future completion within a batch is sequential, not atomic. Synchronous callbacks hold admission
+ *     capacity and can delay other work on the client executor.</li>
  *   <li>Each read still waits for the local applied index before querying the state machine. Reads sharing
  *     an index may cause bursts of
  *     {@link org.apache.ratis.statemachine.StateMachine#query(org.apache.ratis.protocol.Message)} calls,
@@ -101,7 +101,9 @@ import java.util.function.BiFunction;
  * </ul>
  */
 class ReadIndexBatching {
-  private final Executor executor;
+  private static final ThreadLocal<Boolean> IN_COMPLETION = new ThreadLocal<>();
+  private final Executor dispatchExecutor;
+  private final Executor completionExecutor;
   private final ResourceSemaphore resource;
   private final int maxInFlight;
   private final BiFunction<ClientId, ReadRequestTypeProto, CompletableFuture<ReadIndexReplyProto>> readIndexAsyncImpl;
@@ -109,18 +111,25 @@ class ReadIndexBatching {
   /** Guarded by {@code this}. */
   private Queue<Pending> pending = new ArrayDeque<>();
   /** Guarded by {@code this}; includes batches waiting for RPC replies or batch completion. */
-  private final Set<Batch> inFlight = new HashSet<>();
+  private final Set<Batch> activeBatches = new HashSet<>();
+  /** Guarded by {@code this}; counts only batches awaiting an RPC result. */
+  private int inFlightRpcCount;
   /** Guarded by {@code this}; held from scheduling a drain until that drain finishes sending. */
   private boolean drainScheduled;
   /** Guarded by {@code this}. */
   private boolean closed;
 
-  ReadIndexBatching(Executor executor, int elementLimit, int maxInFlight,
+  ReadIndexBatching(Executor dispatchExecutor, Executor completionExecutor, int elementLimit, int maxInFlight,
       BiFunction<ClientId, ReadRequestTypeProto, CompletableFuture<ReadIndexReplyProto>> readIndexAsyncImpl) {
-    this.executor = executor;
+    this.dispatchExecutor = dispatchExecutor;
+    this.completionExecutor = completionExecutor;
     this.resource = new ResourceSemaphore(elementLimit);
     this.maxInFlight = maxInFlight;
     this.readIndexAsyncImpl = readIndexAsyncImpl;
+  }
+
+  static boolean isCompletingBatch() {
+    return Boolean.TRUE.equals(IN_COMPLETION.get());
   }
 
   CompletableFuture<ReadIndexReplyProto> submit(ClientId clientId, ReadRequestTypeProto readRequestType) {
@@ -142,10 +151,10 @@ class ReadIndexBatching {
   }
 
   void close() {
-    close(newClosedException());
+    close(newClosedException(), false);
   }
 
-  private void close(Throwable throwable) {
+  private void close(ReadIndexException failure, boolean async) {
     final Queue<Pending> queued;
     final List<Batch> running;
     synchronized (this) {
@@ -156,28 +165,37 @@ class ReadIndexBatching {
       drainScheduled = false;
       queued = pending;
       pending = new ArrayDeque<>();
-      running = new ArrayList<>(inFlight);
+      running = new ArrayList<>(activeBatches);
       running.forEach(Batch::cancel);
-      inFlight.clear();
+      activeBatches.clear();
+      inFlightRpcCount = 0;
       // Drop ownership before settling futures; late completion tasks must not return permits again.
       resource.release(resource.used());
       resource.close();
     }
-    queued.forEach(p -> p.future.completeExceptionally(throwable));
-    running.forEach(batch -> batch.completeExceptionally(throwable));
+    final Runnable failReads = () -> {
+      queued.forEach(p -> p.future.completeExceptionally(failure));
+      running.forEach(batch -> batch.completeExceptionally(failure));
+    };
+    if (async) {
+      // Executor rejection must not run application callbacks on a dispatch or transport thread.
+      Daemon.newBuilder().setName("read-index-close").setRunnable(failReads).build().start();
+    } else {
+      failReads.run();
+    }
   }
 
   private void scheduleDrain() {
     synchronized (this) {
-      if (closed || pending.isEmpty() || drainScheduled || inFlight.size() >= maxInFlight) {
+      if (closed || pending.isEmpty() || drainScheduled || inFlightRpcCount >= maxInFlight) {
         return;
       }
       drainScheduled = true;
     }
     try {
-      executor.execute(this::drain);
+      dispatchExecutor.execute(this::drain);
     } catch (RejectedExecutionException e) {
-      close(new ReadIndexException("Failed to schedule ReadIndex batch drain.", e));
+      close(new ReadIndexException("Failed to schedule ReadIndex batch drain.", e), true);
     }
   }
 
@@ -188,13 +206,14 @@ class ReadIndexBatching {
   private void drain() {
     final Batch batch;
     synchronized (this) {
-      if (closed || pending.isEmpty() || inFlight.size() >= maxInFlight) {
+      if (closed || pending.isEmpty() || inFlightRpcCount >= maxInFlight) {
         drainScheduled = false;
         return;
       }
       batch = new Batch(pending);
       pending = new ArrayDeque<>();
-      inFlight.add(batch);
+      activeBatches.add(batch);
+      inFlightRpcCount++;
     }
 
     try {
@@ -208,22 +227,35 @@ class ReadIndexBatching {
   }
 
   private void scheduleCompletion(Batch batch, ReadIndexReplyProto reply, Throwable throwable) {
-    try {
-      executor.execute(() -> complete(batch, reply, throwable));
-    } catch (RejectedExecutionException e) {
-      close(new ReadIndexException("Failed to schedule ReadIndex batch completion.", e));
+    synchronized (this) {
+      if (closed) {
+        return;
+      }
+      // Keep the batch active for admission and shutdown, but allow the next RPC to start.
+      inFlightRpcCount--;
     }
+    try {
+      completionExecutor.execute(() -> complete(batch, reply, throwable));
+    } catch (RejectedExecutionException e) {
+      close(new ReadIndexException("Failed to schedule ReadIndex batch completion.", e), true);
+      return;
+    }
+    scheduleDrain();
   }
 
   private void complete(Batch batch, ReadIndexReplyProto reply, Throwable throwable) {
-    final Throwable failure = throwable == null ? null : JavaUtils.unwrapCompletionException(throwable);
-    batch.complete(reply, failure);
-    synchronized (this) {
-      if (inFlight.remove(batch)) {
-        resource.release(batch.pending.size());
+    // A synchronous callback may close the division, which waits for the client executor.
+    IN_COMPLETION.set(true);
+    try {
+      batch.complete(reply, throwable == null ? null : JavaUtils.unwrapCompletionException(throwable));
+    } finally {
+      IN_COMPLETION.remove();
+      synchronized (this) {
+        if (activeBatches.remove(batch)) {
+          resource.release(batch.pending.size());
+        }
       }
     }
-    scheduleDrain();
   }
 
   private static class Pending {

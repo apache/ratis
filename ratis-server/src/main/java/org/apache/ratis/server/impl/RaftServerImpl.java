@@ -286,7 +286,6 @@ class RaftServerImpl implements RaftServer.Division,
     this.snapshotRequestHandler = new SnapshotManagementRequestHandler(this);
     this.snapshotInstallationHandler = new SnapshotInstallationHandler(this, properties);
     this.electionRequestHandler = new ElectionRequestHandler(this);
-    this.readRequestHandler = new ReadRequestHandler(this, properties);
     this.appendEntriesHandler = new AppendEntriesHandler(this, properties);
 
     this.serverExecutor = ConcurrentUtils.newThreadPoolWithMax(
@@ -297,6 +296,7 @@ class RaftServerImpl implements RaftServer.Division,
         RaftServerConfigKeys.ThreadPool.clientCached(properties),
         RaftServerConfigKeys.ThreadPool.clientSize(properties),
         id + "-client");
+    this.readRequestHandler = new ReadRequestHandler(this, properties);
     this.threadGroup = new ThreadGroup(proxy.getThreadGroup(), getMemberId().toString());
 
     this.closeFuture.whenComplete((allServers, e) -> {
@@ -544,7 +544,7 @@ class RaftServerImpl implements RaftServer.Division,
     if (newState != State.CLOSING) {
       return;
     }
-    if (cause == null && !ReadRequestHandler.isReadIndexThread()) {
+    if (cause == null && !ReadIndexBatching.isCompletingBatch()) {
       closeImpl(null, allServers);
     } else {
       // The caller may hold the server lock or run on an executor that closeImpl must stop.
@@ -1563,6 +1563,10 @@ class RaftServerImpl implements RaftServer.Division,
 
   ExecutorService getServerExecutor() {
     return serverExecutor;
+  }
+
+  Executor getClientExecutor() {
+    return clientExecutor;
   }
 
   @Override

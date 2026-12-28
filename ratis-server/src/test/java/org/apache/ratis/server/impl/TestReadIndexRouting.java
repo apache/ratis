@@ -50,10 +50,8 @@ import java.util.ArrayDeque;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -213,51 +211,19 @@ class TestReadIndexRouting {
   }
 
   @Test
-  void testPromotionCannotProduceSelfDirectedRpc() throws Exception {
+  void testDispatchRechecksLeaderAfterStepDown() throws Exception {
     final Routing routing = new Routing();
-    final AtomicReference<LeaderStateImpl> localLeader = new AtomicReference<>();
-    final AtomicReference<RaftPeerId> leaderId = new AtomicReference<>(routing.remoteId);
-    final CountDownLatch readingLeader = new CountDownLatch(1);
-    final CountDownLatch promoted = new CountDownLatch(1);
-    final LeaderStateImpl leader = mock(LeaderStateImpl.class);
-    when(leader.getReadIndex(null)).thenReturn(CompletableFuture.completedFuture(20L));
-    when(routing.info.getLeaderId()).thenAnswer(invocation -> leaderId.get());
-    when(routing.role.getLeaderState()).thenAnswer(invocation -> {
-      final LeaderStateImpl snapshot = localLeader.get();
-      readingLeader.countDown();
-      // Without the transition monitor, promotion can invalidate this snapshot before leaderId is read.
-      if (!Thread.holdsLock(routing.server)) {
-        Assertions.assertTrue(promoted.await(5, TimeUnit.SECONDS));
-      }
-      return Optional.ofNullable(snapshot);
-    });
-
-    final CompletableFuture<Void> promotion = CompletableFuture.runAsync(() -> {
-      try {
-        Assertions.assertTrue(readingLeader.await(5, TimeUnit.SECONDS));
-        synchronized (routing.server) {
-          localLeader.set(leader);
-          leaderId.set(routing.id);
-        }
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        throw new IllegalStateException(e);
-      } finally {
-        promoted.countDown();
-      }
-    });
-    try {
-      Assertions.assertEquals(10, routing.send("sendReadIndexAsyncImpl").get(5, TimeUnit.SECONDS).getReadIndex());
-      promotion.get(5, TimeUnit.SECONDS);
-      final ArgumentCaptor<ReadIndexRequestProto> request = ArgumentCaptor.forClass(ReadIndexRequestProto.class);
-      verify(routing.rpc).readIndexAsync(request.capture());
-      Assertions.assertEquals(routing.remoteId.toByteString(), request.getValue().getServerRequest().getReplyId());
-      Assertions.assertEquals(20, routing.send("sendReadIndexAsyncImpl").get(5, TimeUnit.SECONDS).getReadIndex());
-      verify(routing.rpc, times(1)).readIndexAsync(any());
-    } finally {
-      readingLeader.countDown();
-      promotion.get(5, TimeUnit.SECONDS);
+    when(routing.role.getCurrentRole()).thenReturn(RaftPeerRole.FOLLOWER);
+    final CompletableFuture<ReadIndexReplyProto> read = routing.send("sendReadIndexAsync");
+    // We observed our own ID, but stepped down before the role recheck.
+    when(routing.info.getLeaderId()).thenReturn(routing.id, routing.remoteId);
+    while (!routing.tasks.isEmpty()) {
+      routing.tasks.remove().run();
     }
+    Assertions.assertEquals(10, read.get(5, TimeUnit.SECONDS).getReadIndex());
+    final ArgumentCaptor<ReadIndexRequestProto> request = ArgumentCaptor.forClass(ReadIndexRequestProto.class);
+    verify(routing.rpc).readIndexAsync(request.capture());
+    Assertions.assertEquals(routing.remoteId.toByteString(), request.getValue().getServerRequest().getReplyId());
   }
 
   private static class Routing {
@@ -304,7 +270,7 @@ class TestReadIndexRouting {
       when(state.getMemberId()).thenReturn(memberId);
       when(server.getStateMachine()).thenReturn(stateMachine);
       handler = new ReadRequestHandler(server, new RaftProperties());
-      setField("readIndexBatching", new ReadIndexBatching(tasks::add, elementLimit, 1, (clientId, type) -> {
+      setField("readIndexBatching", new ReadIndexBatching(tasks::add, tasks::add, elementLimit, 1, (clientId, type) -> {
         try {
           return send("sendReadIndexAsyncImpl", clientId, type);
         } catch (ReflectiveOperationException e) {

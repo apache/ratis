@@ -53,8 +53,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ThreadFactory;
 
 import static org.apache.ratis.server.impl.ServerProtoUtils.toReadIndexReplyProto;
 import static org.apache.ratis.server.impl.ServerProtoUtils.toReadIndexRequestProto;
@@ -62,7 +60,6 @@ import static org.apache.ratis.server.impl.ServerProtoUtils.toReadIndexRequestPr
 /** Handle read requests, including stale reads, linearizable reads and readIndex, for a {@link RaftServerImpl}. */
 class ReadRequestHandler {
   static final Logger LOG = LoggerFactory.getLogger(ReadRequestHandler.class);
-  private static final ThreadLocal<Boolean> READ_INDEX_THREAD = new ThreadLocal<>();
 
   private final RaftServerImpl server;
   private final ServerState state;
@@ -79,23 +76,15 @@ class ReadRequestHandler {
     this.stateMachine = server.getStateMachine();
     this.readOption = RaftServerConfigKeys.Read.option(properties);
     if (RaftServerConfigKeys.Read.ReadIndex.Batch.enabled(properties)) {
-      final ThreadFactory factory = ConcurrentUtils.newThreadFactory(server.getId() + "-read-index");
-      // Mark the worker lifetime so synchronous read continuations can close without waiting on their own executor.
-      this.readIndexExecutor = Executors.newFixedThreadPool(
-          RaftServerConfigKeys.Read.ReadIndex.Batch.threadPoolSize(properties), runnable -> factory.newThread(() -> {
-            READ_INDEX_THREAD.set(true);
-            try {
-              runnable.run();
-            } finally {
-              READ_INDEX_THREAD.remove();
-            }
-          }));
+      this.readIndexExecutor = ConcurrentUtils.newCachedThreadPool(1,
+          ConcurrentUtils.newThreadFactory(server.getId() + "-read-index"));
+      this.readIndexBatching = new ReadIndexBatching(readIndexExecutor, server.getClientExecutor(),
+          RaftServerConfigKeys.Read.ReadIndex.Batch.elementLimit(properties),
+          RaftServerConfigKeys.Read.ReadIndex.Batch.maxInFlight(properties), this::sendReadIndexAsyncImpl);
     } else {
       this.readIndexExecutor = null;
+      this.readIndexBatching = null;
     }
-    this.readIndexBatching = readIndexExecutor != null ?
-        new ReadIndexBatching(readIndexExecutor, RaftServerConfigKeys.Read.ReadIndex.Batch.elementLimit(properties),
-            RaftServerConfigKeys.Read.ReadIndex.Batch.maxInFlight(properties), this::sendReadIndexAsyncImpl) : null;
 
     this.dummySuccessReply = CompletableFuture.completedFuture(RaftClientReply.newBuilder()
         .setClientId(ClientId.emptyClientId())
@@ -107,10 +96,6 @@ class ReadRequestHandler {
 
   RaftGroupMemberId getMemberId() {
     return state.getMemberId();
-  }
-
-  static boolean isReadIndexThread() {
-    return Boolean.TRUE.equals(READ_INDEX_THREAD.get());
   }
 
   void closeReadIndexBatching() {
@@ -168,31 +153,25 @@ class ReadRequestHandler {
         && !readRequestType.getReadAfterWriteConsistent()) {
       return readIndexBatching.submit(clientId, readRequestType);
     }
-    final RaftPeerId leaderId = server.getInfo().getLeaderId();
-    // Only recheck the role under the server monitor if promotion raced with this unbatched read.
-    return server.getId().equals(leaderId) ? sendReadIndexAsyncImpl(clientId, readRequestType)
-        : sendReadIndexRpc(clientId, readRequestType, leaderId);
+    return sendReadIndexAsyncImpl(clientId, readRequestType);
   }
 
   private CompletableFuture<ReadIndexReplyProto> sendReadIndexAsyncImpl(
       ClientId clientId, ReadRequestTypeProto readRequestType) {
-    final LeaderStateImpl leader;
-    final RaftPeerId leaderId;
-    // Role transitions synchronize on the server, not this handler. Release the monitor before RPC or completion.
-    synchronized (server) {
-      leader = server.getRole().getLeaderState().orElse(null);
-      leaderId = leader == null ? server.getInfo().getLeaderId() : null;
+    RaftPeerId leaderId = server.getInfo().getLeaderId();
+    if (server.getId().equals(leaderId)) {
+      // Promotion may race with routing or a queued batch. Recheck under the role transition monitor.
+      final LeaderStateImpl leader;
+      synchronized (server) {
+        leader = server.getRole().getLeaderState().orElse(null);
+        leaderId = leader == null ? server.getInfo().getLeaderId() : null;
+      }
+      if (leader != null) {
+        return getReadIndex(clientId, readRequestType, leader)
+            .thenApply(index -> toReadIndexReplyProto(server.getId(), getMemberId(), true, index));
+      }
     }
-    if (leader != null) {
-      return getReadIndex(clientId, readRequestType, leader)
-          .thenApply(index -> toReadIndexReplyProto(server.getId(), getMemberId(), true, index));
-    }
-    return sendReadIndexRpc(clientId, readRequestType, leaderId);
-  }
-
-  private CompletableFuture<ReadIndexReplyProto> sendReadIndexRpc(
-      ClientId clientId, ReadRequestTypeProto readRequestType, RaftPeerId leaderId) {
-    if (leaderId == null) {
+    if (leaderId == null || server.getId().equals(leaderId)) {
       return JavaUtils.completeExceptionally(new ReadIndexException(getMemberId() + ": Leader is unknown."));
     }
     final ReadIndexRequestProto request = toReadIndexRequestProto(clientId, readRequestType, getMemberId(), leaderId);

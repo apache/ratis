@@ -421,8 +421,8 @@ class RaftServerProxy implements RaftServer {
 
   @Override
   public void close() {
-    if (ReadRequestHandler.isReadIndexThread()) {
-      // Closing divisions waits for their ReadIndex workers, including the caller.
+    if (ReadIndexBatching.isCompletingBatch()) {
+      // Closing divisions waits for their client executors, including the caller.
       Daemon.newBuilder()
           .setName(getId() + "-close")
           .setThreadGroup(threadGroup)

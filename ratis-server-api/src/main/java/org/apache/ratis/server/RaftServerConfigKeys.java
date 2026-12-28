@@ -358,17 +358,7 @@ public interface RaftServerConfigKeys {
           setInt(properties::setInt, ELEMENT_LIMIT_KEY, limit, requireMin(1));
         }
 
-        /** Dedicated batching worker count, read when a division is created. */
-        String THREAD_POOL_SIZE_KEY = PREFIX + ".threadpool.size";
-        int THREAD_POOL_SIZE_DEFAULT = 2;
-        static int threadPoolSize(RaftProperties properties) {
-          return getInt(properties::getInt, THREAD_POOL_SIZE_KEY, THREAD_POOL_SIZE_DEFAULT,
-              getDefaultLog(), requireMin(1));
-        }
-        static void setThreadPoolSize(RaftProperties properties, int size) {
-          setInt(properties::setInt, THREAD_POOL_SIZE_KEY, size, requireMin(1));
-        }
-
+        /** Maximum number of outstanding batched ReadIndex RPCs per division. */
         String MAX_IN_FLIGHT_KEY = PREFIX + ".max-in-flight";
         int MAX_IN_FLIGHT_DEFAULT = 1;
         static int maxInFlight(RaftProperties properties) {
