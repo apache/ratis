@@ -24,7 +24,7 @@ import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.ResourceUnavailableException;
 import org.apache.ratis.util.Daemon;
 import org.apache.ratis.util.JavaUtils;
-import org.apache.ratis.util.ResourceSemaphore;
+import org.apache.ratis.util.Preconditions;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -104,12 +104,14 @@ class ReadIndexBatching {
   private static final ThreadLocal<Boolean> IN_COMPLETION = new ThreadLocal<>();
   private final Executor dispatchExecutor;
   private final Executor completionExecutor;
-  private final ResourceSemaphore resource;
+  private final int elementLimit;
   private final int maxInFlight;
   private final BiFunction<ClientId, ReadRequestTypeProto, CompletableFuture<ReadIndexReplyProto>> readIndexAsyncImpl;
 
   /** Guarded by {@code this}. */
   private Queue<Pending> pending = new ArrayDeque<>();
+  /** Guarded by {@code this}; counts queued reads and all members of active batches. */
+  private int admitted;
   /** Guarded by {@code this}; includes batches waiting for RPC replies or batch completion. */
   private final Set<Batch> activeBatches = new HashSet<>();
   /** Guarded by {@code this}; counts only batches awaiting an RPC result. */
@@ -123,7 +125,8 @@ class ReadIndexBatching {
       BiFunction<ClientId, ReadRequestTypeProto, CompletableFuture<ReadIndexReplyProto>> readIndexAsyncImpl) {
     this.dispatchExecutor = dispatchExecutor;
     this.completionExecutor = completionExecutor;
-    this.resource = new ResourceSemaphore(elementLimit);
+    Preconditions.assertTrue(elementLimit > 0, () -> "elementLimit = " + elementLimit + " <= 0");
+    this.elementLimit = elementLimit;
     this.maxInFlight = maxInFlight;
     this.readIndexAsyncImpl = readIndexAsyncImpl;
   }
@@ -138,12 +141,13 @@ class ReadIndexBatching {
       if (closed) {
         return JavaUtils.completeExceptionally(newClosedException());
       }
-      if (!resource.tryAcquire()) {
+      if (admitted >= elementLimit) {
         return JavaUtils.completeExceptionally(new ResourceUnavailableException(
-            "Failed to acquire a ReadIndex request: element limit reached (" + resource + ")."));
+            "Failed to acquire a ReadIndex request: element limit reached (" + elementLimit + ")."));
       }
       future = new CompletableFuture<>();
       pending.add(new Pending(clientId, readRequestType, future));
+      admitted++;
     }
 
     scheduleDrain();
@@ -169,9 +173,7 @@ class ReadIndexBatching {
       running.forEach(Batch::cancel);
       activeBatches.clear();
       inFlightRpcCount = 0;
-      // Drop ownership before settling futures; late completion tasks must not return permits again.
-      resource.release(resource.used());
-      resource.close();
+      admitted = 0;
     }
     final Runnable failReads = () -> {
       queued.forEach(p -> p.future.completeExceptionally(failure));
@@ -252,7 +254,7 @@ class ReadIndexBatching {
       IN_COMPLETION.remove();
       synchronized (this) {
         if (activeBatches.remove(batch)) {
-          resource.release(batch.pending.size());
+          admitted -= batch.pending.size();
         }
       }
     }
