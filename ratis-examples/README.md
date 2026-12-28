@@ -144,11 +144,11 @@ for server: `java -cp ./ratis-examples/target/*.jar org.apache.ratis.examples.co
 replace {serverIndex} with 0, 1, or 2
 for client: `java -cp ./ratis-examples/target/*.jar org.apache.ratis.examples.counter.client.CounterClient`
 
-## Example 4: Versioned Register
+## Example 4: Versioned Key-Value Store
 
-[`RegisterStateMachine`](src/main/java/org/apache/ratis/examples/register/RegisterStateMachine.java) stores independent string registers by key. Each key starts with value `""` and version `0`.
+[`KeyValueStateMachine`](src/main/java/org/apache/ratis/examples/keyvalue/KeyValueStateMachine.java) stores a string value and a version for each key. Each key starts with value `""` and version `0`.
 
-| RegisterClient method | Behavior |
+| KeyValueClient method | Behavior |
 | --- | --- |
 | `get(key)` | Return the current value and version without changing state. |
 | `put(key, value)` | Replace the value and increment its version, including a write of the same value. |
@@ -164,35 +164,35 @@ Configure a `RaftServer` with your group, server ID and storage properties.
 RaftServerConfigKeys.Read.setOption(properties, RaftServerConfigKeys.Read.Option.LINEARIZABLE);
 RaftServer server = RaftServer.newBuilder()
     .setServerId(serverId).setGroup(group).setProperties(properties)
-    .setStateMachine(new RegisterStateMachine()).build();
+    .setStateMachine(new KeyValueStateMachine()).build();
 server.start();
 ```
 
 The request and reply types are generated from [Examples.proto](../ratis-proto/src/main/proto/Examples.proto). The request has a key and one operation. Put and CAS require a value, and CAS also requires an expected version. The state machine rejects malformed writes before log append and checks the version when applying the committed CAS.
 
-Wrap a `RaftClient` connected to that group in a [`RegisterClient`](src/main/java/org/apache/ratis/examples/register/RegisterClient.java). Closing the register client closes the underlying Raft client.
+Wrap a `RaftClient` connected to that group in a [`KeyValueClient`](src/main/java/org/apache/ratis/examples/keyvalue/KeyValueClient.java). Closing the key-value client closes the underlying Raft client.
 
 ```java
-import org.apache.ratis.examples.register.RegisterClient;
-import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
+import org.apache.ratis.examples.keyvalue.KeyValueClient;
+import org.apache.ratis.proto.ExamplesProtos.KeyValueReplyProto;
 
-try (RegisterClient client = new RegisterClient(raftClient)) {
+try (KeyValueClient client = new KeyValueClient(raftClient)) {
   long version = client.put("x", "A").getVersion();
-  RegisterReplyProto updated = client.cas("x", "B", version);
-  RegisterReplyProto stale = client.cas("x", "C", version);
-  RegisterReplyProto read = client.get("x");
+  KeyValueReplyProto updated = client.cas("x", "B", version);
+  KeyValueReplyProto stale = client.cas("x", "C", version);
+  KeyValueReplyProto read = client.get("x");
   // For a new key, updated.getSuccess() is true, stale.getSuccess() is false and the read returns "B" at version 2.
 }
 ```
 
-For asynchronous calls, use `RegisterClient.newGetRequest`, `newPutRequest`, `newCasRequest` and `parseReply` with the Raft client API. Enable `Read.Option.LINEARIZABLE` as above when linearizable reads are required.
+For asynchronous calls, use `KeyValueClient.newGetRequest`, `newPutRequest`, `newCasRequest` and `parseReply` with the Raft client API. Enable `Read.Option.LINEARIZABLE` as above when linearizable reads are required.
 
-Snapshots preserve all register values and versions using length-prefixed UTF-8 strings and atomic file publication. Normal Ratis message-size settings and available memory bound the application.
+Snapshots preserve all keys, values and versions using length-prefixed UTF-8 strings and atomic file publication. Normal Ratis message-size settings and available memory bound the application.
 
-Run the register and snapshot recovery tests from the repository root.
+Run the key-value client, state machine and snapshot recovery tests from the repository root.
 
 ```bash
-mvn -pl ratis-examples -am -Dtest=TestRegisterClient,TestRegisterStateMachine,TestRegisterSnapshots test
+mvn -pl ratis-examples -am -Dtest=TestKeyValueClient,TestKeyValueStateMachine,TestKeyValueSnapshots test
 ```
 
 ## Pre-Setup Vagrant Pseudo Cluster

@@ -1047,12 +1047,12 @@
           org.apache.ratis.robustness.TestCleanup,
           org.apache.ratis.robustness.counter.TestCounterHistoryAdapter,
           org.apache.ratis.robustness.counter.TestServerArguments,
-          org.apache.ratis.robustness.register.TestRegisterHistoryAdapter,
+          org.apache.ratis.robustness.keyvalue.TestKeyValueHistoryAdapter,
           org.apache.ratis.robustness.TestLinearizabilityTestRun,
-          org.apache.ratis.examples.register.TestRegisterClient,
-          org.apache.ratis.examples.register.TestRegisterStateMachine,
-          org.apache.ratis.examples.register.TestRegisterSnapshots,
-          org.apache.ratis.robustness.register.TestRegisterWithGrpcSingleJvm#testRegisters+testCampaign,
+          org.apache.ratis.examples.keyvalue.TestKeyValueClient,
+          org.apache.ratis.examples.keyvalue.TestKeyValueStateMachine,
+          org.apache.ratis.examples.keyvalue.TestKeyValueSnapshots,
+          org.apache.ratis.robustness.keyvalue.TestKeyValueWithGrpcSingleJvm#testConcurrentOperations+testCampaign,
           org.apache.ratis.robustness.TestGrpcFaultInjection,
           org.apache.ratis.robustness.TestLinearizabilityChecker,
           org.apache.ratis.robustness.counter.TestCounterWithGrpcSingleJvm,
@@ -1084,7 +1084,7 @@
         </property>
       </activation>
       <properties>
-        <test>org.apache.ratis.robustness.register.TestRegisterWithGrpcSingleJvm#testCampaign</test>
+        <test>org.apache.ratis.robustness.keyvalue.TestKeyValueWithGrpcSingleJvm#testCampaign</test>
       </properties>
     </profile>
     <profile>

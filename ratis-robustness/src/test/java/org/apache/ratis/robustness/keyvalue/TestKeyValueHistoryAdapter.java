@@ -15,10 +15,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.ratis.robustness.register;
+package org.apache.ratis.robustness.keyvalue;
 
-import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
-import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto;
+import org.apache.ratis.proto.ExamplesProtos.KeyValueReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.KeyValueRequestProto;
 import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientReply;
@@ -35,17 +35,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 
-import static org.apache.ratis.examples.register.RegisterClient.newCasRequest;
-import static org.apache.ratis.examples.register.RegisterClient.newGetRequest;
-import static org.apache.ratis.examples.register.RegisterClient.newPutRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newCasRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newGetRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newPutRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-public class TestRegisterHistoryAdapter {
+public class TestKeyValueHistoryAdapter {
   @TempDir
   private Path directory;
 
-  private static RaftClientReply reply(RegisterReplyProto value) {
+  private static RaftClientReply reply(KeyValueReplyProto value) {
     return RaftClientReply.newBuilder().setClientId(ClientId.randomId()).setServerId(RaftPeerId.valueOf("s0"))
         .setGroupId(RaftGroupId.randomId()).setCallId(42).setSuccess().setMessage(Message.valueOf(value)).build();
   }
@@ -56,8 +56,8 @@ public class TestRegisterHistoryAdapter {
   }
 
   @Test
-  public void testRegisterAdapterProjectsTypedCommands() {
-    final RegisterRequestProto[] requests = {
+  public void testKeyValueAdapterProjectsTypedCommands() {
+    final KeyValueRequestProto[] requests = {
         newGetRequest("x"), newPutRequest("x", "A"),
         newCasRequest("x", "B", 0)
     };
@@ -65,18 +65,18 @@ public class TestRegisterHistoryAdapter {
     final String[] inputs = {"{\"key\":\"x\"}", "{\"key\":\"x\",\"value\":\"A\"}",
         "{\"key\":\"x\",\"value\":\"B\",\"version\":0}"};
     for (int i = 0; i < requests.length; i++) {
-      assertEquals(functions[i], RegisterHistoryAdapter.INSTANCE.getFunction(requests[i]));
-      assertEquals(JsonParser.parseString(inputs[i]), RegisterHistoryAdapter.INSTANCE.encodeInput(requests[i]));
+      assertEquals(functions[i], KeyValueHistoryAdapter.INSTANCE.getFunction(requests[i]));
+      assertEquals(JsonParser.parseString(inputs[i]), KeyValueHistoryAdapter.INSTANCE.encodeInput(requests[i]));
     }
   }
 
   @Test
-  public void testRegisterHistoryPreservesFullResponsesAndElapsedTimes() throws Exception {
-    final ClientHistory<RegisterRequestProto, RegisterReplyProto> history =
-        new ClientHistory<>(RegisterHistoryAdapter.INSTANCE);
-    final RegisterReplyProto rejected = RegisterReplyProto.newBuilder()
+  public void testKeyValueHistoryPreservesFullResponsesAndElapsedTimes() throws Exception {
+    final ClientHistory<KeyValueRequestProto, KeyValueReplyProto> history =
+        new ClientHistory<>(KeyValueHistoryAdapter.INSTANCE);
+    final KeyValueReplyProto rejected = KeyValueReplyProto.newBuilder()
         .setValue("A").setVersion(1).setSuccess(false).build();
-    final RegisterReplyProto result = history.record(0, "client",
+    final KeyValueReplyProto result = history.record(0, "client",
         newCasRequest("x", "B", 0), "s0",
         () -> CompletableFuture.completedFuture(reply(rejected))).join();
     assertEquals(rejected, result);

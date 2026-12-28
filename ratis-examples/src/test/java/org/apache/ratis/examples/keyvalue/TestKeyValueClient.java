@@ -15,19 +15,19 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.ratis.examples.register;
+package org.apache.ratis.examples.keyvalue;
 
-import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.KeyValueReplyProto;
 import org.apache.ratis.protocol.Message;
 import org.junit.jupiter.api.Test;
 
-import static org.apache.ratis.examples.register.RegisterClient.newCasRequest;
-import static org.apache.ratis.examples.register.RegisterClient.newGetRequest;
-import static org.apache.ratis.examples.register.RegisterClient.newPutRequest;
-import static org.apache.ratis.examples.register.RegisterClient.parseReply;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newCasRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newGetRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newPutRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.parseReply;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-public class TestRegisterClient {
+public class TestKeyValueClient {
   @Test
   public void testRequestFactoriesRejectInvalidArguments() {
     assertThrows(IllegalArgumentException.class, () -> newGetRequest(""));
@@ -48,9 +48,9 @@ public class TestRegisterClient {
 
   @Test
   public void testMalformedReplyIsRejected() {
-    final RegisterReplyProto reply = RegisterReplyProto.newBuilder()
+    final KeyValueReplyProto reply = KeyValueReplyProto.newBuilder()
         .setValue("").setVersion(0).setSuccess(false).build();
-    for (RegisterReplyProto.Builder invalid : new RegisterReplyProto.Builder[]{
+    for (KeyValueReplyProto.Builder invalid : new KeyValueReplyProto.Builder[]{
         reply.toBuilder().clearValue(), reply.toBuilder().clearVersion(),
         reply.toBuilder().clearSuccess(), reply.toBuilder().setVersion(-1)}) {
       assertThrows(IllegalArgumentException.class, () -> parseReply(Message.valueOf(invalid.build())));

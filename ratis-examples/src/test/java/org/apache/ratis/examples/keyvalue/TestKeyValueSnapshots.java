@@ -15,10 +15,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.ratis.examples.register;
+package org.apache.ratis.examples.keyvalue;
 
-import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
-import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto;
+import org.apache.ratis.proto.ExamplesProtos.KeyValueReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.KeyValueRequestProto;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
 import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
 import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
@@ -39,40 +39,40 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
-import static org.apache.ratis.examples.register.RegisterClient.newCasRequest;
-import static org.apache.ratis.examples.register.RegisterClient.newGetRequest;
-import static org.apache.ratis.examples.register.RegisterClient.newPutRequest;
-import static org.apache.ratis.examples.register.RegisterClient.parseReply;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newCasRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newGetRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newPutRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.parseReply;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Snapshot recovery must preserve every acknowledged register value and version. */
-public class TestRegisterSnapshots {
+/** Snapshot recovery must preserve every acknowledged value and version. */
+public class TestKeyValueSnapshots {
   @TempDir
   private Path directory;
 
   private long index;
 
-  private static RegisterStateMachine initialize(RaftStorage storage) throws IOException {
-    final RegisterStateMachine state = new RegisterStateMachine();
+  private static KeyValueStateMachine initialize(RaftStorage storage) throws IOException {
+    final KeyValueStateMachine state = new KeyValueStateMachine();
     state.getStateMachineStorage().init(storage);
     state.reinitialize();
     return state;
   }
 
-  private RegisterReplyProto apply(RegisterStateMachine state, RegisterRequestProto request) {
+  private KeyValueReplyProto apply(KeyValueStateMachine state, KeyValueRequestProto request) {
     final LogEntryProto entry = LogEntryProto.newBuilder().setTerm(1).setIndex(++index)
         .setStateMachineLogEntry(StateMachineLogEntryProto.newBuilder().setLogData(request.toByteString())).build();
     return parseReply(state.applyTransaction(state.startTransaction(entry, RaftPeerRole.FOLLOWER)).join());
   }
 
-  private static void assertReply(RegisterReplyProto reply, String value, long version, boolean success) {
+  private static void assertReply(KeyValueReplyProto reply, String value, long version, boolean success) {
     assertEquals(success, reply.getSuccess());
     assertEquals(value, reply.getValue());
     assertEquals(version, reply.getVersion());
   }
 
-  private static void assertRegister(RegisterStateMachine state, String key, String value, long version) {
+  private static void assertValue(KeyValueStateMachine state, String key, String value, long version) {
     assertReply(parseReply(state.query(Message.valueOf(newGetRequest(key))).join()), value, version, true);
   }
 
@@ -82,7 +82,7 @@ public class TestRegisterSnapshots {
     final CountDownLatch captured = new CountDownLatch(1);
     final CountDownLatch resume = new CountDownLatch(1);
     try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
-         RegisterStateMachine state = new RegisterStateMachine() {
+         KeyValueStateMachine state = new KeyValueStateMachine() {
            @Override
            public TermIndex getLastAppliedTermIndex() {
              final TermIndex applied = super.getLastAppliedTermIndex();
@@ -115,10 +115,10 @@ public class TestRegisterSnapshots {
       try {
         assertTrue(captured.await(10, TimeUnit.SECONDS));
         final Future<?> traffic = executor.submit(() -> {
-          assertRegister(state, "x", "A", 1);
+          assertValue(state, "x", "A", 1);
           assertReply(apply(state, newCasRequest("x", "B", 1)), "B", 2, true);
           apply(state, newPutRequest("new", "C"));
-          assertRegister(state, "x", "B", 2);
+          assertValue(state, "x", "B", 2);
         });
         traffic.get(5, TimeUnit.SECONDS);
         resume.countDown();
@@ -135,10 +135,10 @@ public class TestRegisterSnapshots {
     }
 
     try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
-         RegisterStateMachine recovered = initialize(storage)) {
+         KeyValueStateMachine recovered = initialize(storage)) {
       assertEquals(TermIndex.valueOf(1, 1), recovered.getLastAppliedTermIndex());
-      assertRegister(recovered, "x", "A", 1);
-      assertRegister(recovered, "new", "", 0);
+      assertValue(recovered, "x", "A", 1);
+      assertValue(recovered, "new", "", 0);
     }
   }
 
@@ -147,7 +147,7 @@ public class TestRegisterSnapshots {
     final String key = "key-\u6f22\uD83D\uDE80";
     final String value = "value-\u0000\u00e9";
     try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
-         RegisterStateMachine state = initialize(storage)) {
+         KeyValueStateMachine state = initialize(storage)) {
       assertReply(apply(state, newPutRequest("x", "A")), "A", 1, true);
       assertReply(apply(state, newPutRequest("x", "B")), "B", 2, true);
       assertReply(apply(state, newPutRequest("x", "A")), "A", 3, true);
@@ -165,25 +165,25 @@ public class TestRegisterSnapshots {
 
       assertEquals(LifeCycle.State.RUNNING, state.getLifeCycleState());
       assertEquals(snapshot, state.getLastAppliedTermIndex());
-      assertRegister(state, "x", "A", 3);
-      assertRegister(state, "empty", "", 1);
-      assertRegister(state, key, value, 1);
-      assertRegister(state, "transient", "", 0);
+      assertValue(state, "x", "A", 3);
+      assertValue(state, "empty", "", 1);
+      assertValue(state, key, value, 1);
+      assertValue(state, "transient", "", 0);
       assertReply(apply(state, newCasRequest("x", "stale", 1)), "A", 3, false);
       assertReply(apply(state, newCasRequest("x", "C", 3)), "C", 4, true);
       assertEquals(index, state.takeSnapshot());
     }
 
     try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
-         RegisterStateMachine recovered = initialize(storage)) {
+         KeyValueStateMachine recovered = initialize(storage)) {
       assertEquals(TermIndex.valueOf(1, index), recovered.getLastAppliedTermIndex());
       assertEquals(LifeCycle.State.RUNNING, recovered.getLifeCycleState());
-      assertRegister(recovered, "x", "C", 4);
-      assertRegister(recovered, "empty", "", 1);
-      assertRegister(recovered, key, value, 1);
+      assertValue(recovered, "x", "C", 4);
+      assertValue(recovered, "empty", "", 1);
+      assertValue(recovered, key, value, 1);
       assertReply(apply(recovered, newCasRequest("x", "stale", 3)), "C", 4, false);
       assertReply(apply(recovered, newCasRequest("x", "D", 4)), "D", 5, true);
-      assertRegister(recovered, "x", "D", 5);
+      assertValue(recovered, "x", "D", 5);
     }
   }
 }

@@ -80,7 +80,7 @@ message StreamWriteReplyProto {
   uint64 byteWritten = 2;
 }
 
-message RegisterRequestProto {
+message KeyValueRequestProto {
   message Get {}
   message Put {
     optional string value = 1;
@@ -98,7 +98,7 @@ message RegisterRequestProto {
   }
 }
 
-message RegisterReplyProto {
+message KeyValueReplyProto {
   optional string value = 1;
   optional int64 version = 2;
   optional bool success = 3;

@@ -15,22 +15,22 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package org.apache.ratis.robustness.register;
+package org.apache.ratis.robustness.keyvalue;
 
-import org.apache.ratis.examples.register.RegisterClient;
-import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
-import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto;
+import org.apache.ratis.examples.keyvalue.KeyValueClient;
+import org.apache.ratis.proto.ExamplesProtos.KeyValueReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.KeyValueRequestProto;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.robustness.HistoryAdapter;
 import org.apache.ratis.thirdparty.com.google.gson.JsonElement;
 import org.apache.ratis.thirdparty.com.google.gson.JsonObject;
 
-/** History payloads for independent versioned registers. */
-public final class RegisterHistoryAdapter
-    implements HistoryAdapter<RegisterRequestProto, RegisterReplyProto> {
-  public static final RegisterHistoryAdapter INSTANCE = new RegisterHistoryAdapter();
+/** Each key in the key-value store is checked as an independent versioned register. */
+public final class KeyValueHistoryAdapter
+    implements HistoryAdapter<KeyValueRequestProto, KeyValueReplyProto> {
+  public static final KeyValueHistoryAdapter INSTANCE = new KeyValueHistoryAdapter();
 
-  private RegisterHistoryAdapter() {
+  private KeyValueHistoryAdapter() {
   }
 
   @Override
@@ -47,7 +47,7 @@ public final class RegisterHistoryAdapter
   }
 
   @Override
-  public String getFunction(RegisterRequestProto request) {
+  public String getFunction(KeyValueRequestProto request) {
     switch (request.getRequestCase()) {
     case GET:
       return "get";
@@ -56,12 +56,12 @@ public final class RegisterHistoryAdapter
     case CAS:
       return "cas";
     default:
-      throw new IllegalArgumentException("Missing register command");
+      throw new IllegalArgumentException("Missing key-value command");
     }
   }
 
   @Override
-  public JsonElement encodeInput(RegisterRequestProto request) {
+  public JsonElement encodeInput(KeyValueRequestProto request) {
     final JsonObject input = new JsonObject();
     input.addProperty("key", request.getKey());
     if (request.hasPut()) {
@@ -74,12 +74,12 @@ public final class RegisterHistoryAdapter
   }
 
   @Override
-  public RegisterReplyProto decodeReply(Message message) {
-    return RegisterClient.parseReply(message);
+  public KeyValueReplyProto decodeReply(Message message) {
+    return KeyValueClient.parseReply(message);
   }
 
   @Override
-  public JsonElement encodeOutput(RegisterReplyProto reply) {
+  public JsonElement encodeOutput(KeyValueReplyProto reply) {
     final JsonObject output = new JsonObject();
     output.addProperty("value", reply.getValue());
     output.addProperty("version", reply.getVersion());

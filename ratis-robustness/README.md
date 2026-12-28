@@ -26,9 +26,9 @@ The robustness suite records concurrent public `RaftClient` calls and checks the
 - `src/test/go`: independently runnable Porcupine checker, sequential models and replay tests.
 - `src/test/python`: required-execution result guard and its tests.
 
-Shared Java helpers and their tests live in `org.apache.ratis.robustness`. `LinearizabilityTestRun` owns common run setup, history saving and checker invocation. Application adapters and workloads live in its `counter` and `register` packages. The counter package also contains the process-cluster helpers, which currently run the counter application.
+Shared Java helpers and their tests live in `org.apache.ratis.robustness`. `LinearizabilityTestRun` owns common run setup, history saving and checker invocation. Application adapters and workloads live in its `counter` and `keyvalue` packages. The counter package also contains the process-cluster helpers, which currently run the counter application.
 
-The counter and versioned register applications, including their focused semantics and recovery tests, live in `ratis-examples`. This module depends on those examples and existing common/server/gRPC test jars. No other module depends on the robustness harness.
+The counter and versioned key-value store examples, including their focused semantics and recovery tests, live in `ratis-examples`. This module depends on those examples and existing common/server/gRPC test jars. No other module depends on the robustness harness.
 
 ## Run
 
@@ -65,7 +65,7 @@ The 48-case counter mini-cluster suite runs concurrent increments and leader/fol
 
 The 18-case process suite uses the example counter and covers all three read-index types and both lease settings. Crash cases independently select log-only or snapshot recovery. It uses three child JVMs with independent durable storage and keeps the recorder in the parent. It terminates a leader forcibly, recovers it, then terminates and recovers all servers. It covers log recovery and snapshot recovery, verifying the loaded snapshot index in each recovered child. On Linux/macOS it also suspends a leader with `SIGSTOP`, commits a write on a replacement leader, and reads the resumed former leader with leases enabled and disabled. Cleanup always terminates the child JVMs. Parent and child share [`ServerArguments`](src/test/java/org/apache/ratis/robustness/counter/ServerArguments.java) for startup argument encoding and validation. The Java sources remain compatible with the project's Java 8 baseline.
 
-The counter is initially zero: `increment` returns the new value and `query` returns the current value. The register example has independent keys, each initially value `""`, version `0`:
+The counter is initially zero: `increment` returns the new value and `query` returns the current value. The `KeyValueStateMachine` example stores a value and version per key. The `register` model checks each key independently, starting with an empty string and version zero.
 
 | Operation | Result and state transition |
 | --- | --- |
@@ -73,9 +73,9 @@ The counter is initially zero: `increment` returns the new value and `query` ret
 | `put(key, value)` | Replace the value, increment the version, and return the resulting record with `success: true`. |
 | `cas(key, value, version)` | On a matching version, replace/increment and return the resulting record with `success: true`; otherwise return the current record with `success: false`. |
 
-The 12 concurrent-register configurations cover one shared key and eight independent keys across every read-index/lease combination. Every case includes a deterministic `A → B → A` sequence that rejects an earlier version, plus concurrent worker reads and accepted/rejected CAS operations. All response fields are checked. Independent keys are partitioned by Porcupine; the single counter is never partitioned.
+The 12 concurrent key-value configurations cover one shared key and eight independent keys across every read-index/lease combination. Every case includes a deterministic `A → B → A` sequence that rejects an earlier version, plus concurrent worker reads and accepted/rejected CAS operations. All response fields are checked. Independent keys are partitioned by Porcupine; the single counter is never partitioned.
 
-Six bounded register campaigns combine repeated follower isolation, quorum loss, client request/reply delays, lost write replies and leader snapshot/restart. The test-only gRPC customizer preserves ordered-stream semantics: a lost reply closes the stream after execution, exercising retry/deduplication. Every outage is healed, followed by a required successful write and reads of every workload key through every peer before waiting workers resume. Progress is checked again after the workers finish each cycle. Workers retain uncertain operations and wait for healing after an uncertain result during an outage, bounding ambiguity without discarding calls. Each configuration starts a fresh cluster; one complete history spans all its fault/recovery cycles.
+Six bounded key-value campaigns combine repeated follower isolation, quorum loss, client request/reply delays, lost write replies and leader snapshot/restart. The test-only gRPC customizer preserves ordered-stream semantics: a lost reply closes the stream after execution, exercising retry/deduplication. Every outage is healed, followed by a required successful write and reads of every workload key through every peer before waiting workers resume. Progress is checked again after the workers finish each cycle. Workers retain uncertain operations and wait for healing after an uncertain result during an outage, bounding ambiguity without discarding calls. Each configuration starts a fresh cluster; one complete history spans all its fault/recovery cycles.
 
 Ratis application messages are opaque, so other application contracts need their own model and workload. This suite checks observed finite executions, not every possible execution or every possible user state machine. It does not assert availability during loss of quorum, simulate disk corruption, or implement etcd's application-specific transaction/watch API checks.
 
@@ -151,7 +151,7 @@ Run that selection locally:
 dev-support/checks/robustness.sh -Dratis.robustness.stress=true
 ```
 
-Register workload controls are `ratis.robustness.workers` (2–20), `ratis.robustness.operations` (10–300), `ratis.robustness.cycles` (campaign fault cycles, 3–12), and `ratis.robustness.rounds` (1–5). Provide at least four operations per cycle. The seed controls workload and fault choices; execution timing remains nondeterministic. The normal counter/process suites keep their existing three workers. The runner verifies nonzero execution of the designated robustness and register example Java suites and removes stale JUnit XML before invoking Maven, then validates the collected reports; use Maven directly for focused development selections.
+Key-value workload controls are `ratis.robustness.workers` (2–20), `ratis.robustness.operations` (10–300), `ratis.robustness.cycles` (campaign fault cycles, 3–12), and `ratis.robustness.rounds` (1–5). Provide at least four operations per cycle. The seed controls workload and fault choices; execution timing remains nondeterministic. The normal counter/process suites keep their existing three workers. The runner verifies nonzero execution of the designated robustness and key-value example Java suites and removes stale JUnit XML before invoking Maven, then validates the collected reports; use Maven directly for focused development selections.
 
 ## Development
 
@@ -172,7 +172,7 @@ The adapter corpus includes ABA rejection/acceptance, incorrect register version
 
 ## Adding a state machine and model
 
-Use the counter as the simpler example. The register also shows conditional writes, application-level rejection and checking independent keys separately. Adding another application normally requires its Java history adapter, Go adapter/model, tests and a workload. The shared `ClientHistory`, Go history reader and checker do not need application-specific branches.
+Use the counter as the simpler example. The key-value store also shows conditional writes, application-level rejection and checking independent keys separately. Adding another application normally requires its Java history adapter, Go adapter/model, tests and a workload. The shared `ClientHistory`, Go history reader and checker do not need application-specific branches.
 
 ### 1. Define the expected behavior
 
@@ -184,7 +184,7 @@ Choose a unique model name. The Java adapter's `getModel()` and the Go `modelReg
 
 Implement [`HistoryAdapter<I, O>`](src/test/java/org/apache/ratis/robustness/HistoryAdapter.java), where `I` is the workload request type and `O` is its decoded reply type. `getInitialState()` supplies the starting state, `getFunction()` names the operation, `encodeInput()` and `encodeOutput()` produce history JSON, and `decodeReply()` validates and decodes the application reply. Use typed requests or enums for operations. Adapter methods must be thread-safe and must throw on malformed replies; use `JsonNull.INSTANCE` for an explicit JSON null.
 
-Follow [`CounterHistoryAdapter`](src/test/java/org/apache/ratis/robustness/counter/CounterHistoryAdapter.java) for simple operations or [`RegisterHistoryAdapter`](src/test/java/org/apache/ratis/robustness/register/RegisterHistoryAdapter.java) for structured requests and replies. An application rejection, such as a rejected CAS, is still an `ok` history outcome when the RPC succeeds; preserve the rejection in `output` for the model to check.
+Follow [`CounterHistoryAdapter`](src/test/java/org/apache/ratis/robustness/counter/CounterHistoryAdapter.java) for simple operations or [`KeyValueHistoryAdapter`](src/test/java/org/apache/ratis/robustness/keyvalue/KeyValueHistoryAdapter.java) for structured requests and replies. An application rejection, such as a rejected CAS, is still an `ok` history outcome when the RPC succeeds; preserve the rejection in `output` for the model to check.
 
 ### 3. Add and register the Go model
 
@@ -194,17 +194,17 @@ The adapter's `Model` supplies the initial state and checks each operation again
 
 Handle `ModelOutput.Outcome` explicitly: `ok` must match the recorded reply, `fail` must leave the state unchanged, and `unknown` must allow no effect or a legal application of the operation. An uncertain conditional write must still satisfy its condition. The existing models use `porcupine.NondeterministicModel` and `ToModel()` to represent those alternatives. A timeout alone does not justify `fail`.
 
-Leave `Partition` unset unless operations can be checked independently. The register partitions by key because each operation affects one independent key. A model with operations spanning keys must account for those dependencies; splitting it by key could hide violations.
+Leave `Partition` unset unless operations can be checked independently. The register model partitions the key-value history by key because each operation affects one independent key. A model with operations spanning keys must account for those dependencies; splitting it by key could hide violations.
 
 ### 4. Test the adapter and model
 
 Add Go tests with histories that must pass and histories that must fail, including incorrect replies, illegal state changes, uncertain writes and rejected conditional operations where applicable. Test malformed JSON and invalid initial states as input errors. Use [`register_test.go`](src/test/go/register_test.go) for history examples and [`framework_test.go`](src/test/go/framework_test.go) for complete checker/report tests.
 
-Add Java tests for request encoding, reply decoding and malformed replies alongside the adapter, following [`TestCounterHistoryAdapter`](src/test/java/org/apache/ratis/robustness/counter/TestCounterHistoryAdapter.java) or [`TestRegisterHistoryAdapter`](src/test/java/org/apache/ratis/robustness/register/TestRegisterHistoryAdapter.java). Shared recorder behavior belongs in [`TestClientHistory`](src/test/java/org/apache/ratis/robustness/TestClientHistory.java). Include a history produced by the Java adapter and checked by the Go executable, following [`TestLinearizabilityChecker`](src/test/java/org/apache/ratis/robustness/TestLinearizabilityChecker.java), so differences between the two languages cannot go unnoticed.
+Add Java tests for request encoding, reply decoding and malformed replies alongside the adapter, following [`TestCounterHistoryAdapter`](src/test/java/org/apache/ratis/robustness/counter/TestCounterHistoryAdapter.java) or [`TestKeyValueHistoryAdapter`](src/test/java/org/apache/ratis/robustness/keyvalue/TestKeyValueHistoryAdapter.java). Shared recorder behavior belongs in [`TestClientHistory`](src/test/java/org/apache/ratis/robustness/TestClientHistory.java). Include a history produced by the Java adapter and checked by the Go executable, following [`TestLinearizabilityChecker`](src/test/java/org/apache/ratis/robustness/TestLinearizabilityChecker.java), so differences between the two languages cannot go unnoticed.
 
 ### 5. Add a concurrent Java workload
 
-Create a test under `src/test/java` in the application's package alongside its history adapter, following [`TestCounterWithGrpcSingleJvm`](src/test/java/org/apache/ratis/robustness/counter/TestCounterWithGrpcSingleJvm.java) or [`TestRegisterWithGrpcSingleJvm`](src/test/java/org/apache/ratis/robustness/register/TestRegisterWithGrpcSingleJvm.java). Create a `LinearizabilityTestRun` with the new adapter and obtain its `ClientHistory` through `getHistory()`. Inside `execute(...)`, start a cluster with the application's state machine. Pass each public client call as the supplier to `history.record(...)`, so invocation is recorded before the call starts, and use the returned future to observe completion.
+Create a test under `src/test/java` in the application's package alongside its history adapter, following [`TestCounterWithGrpcSingleJvm`](src/test/java/org/apache/ratis/robustness/counter/TestCounterWithGrpcSingleJvm.java) or [`TestKeyValueWithGrpcSingleJvm`](src/test/java/org/apache/ratis/robustness/keyvalue/TestKeyValueWithGrpcSingleJvm.java). Create a `LinearizabilityTestRun` with the new adapter and obtain its `ClientHistory` through `getHistory()`. Inside `execute(...)`, start a cluster with the application's state machine. Pass each public client call as the supplier to `history.record(...)`, so invocation is recorded before the call starts, and use the returned future to observe completion.
 
 Record reads and writes across all workers in that history. Preserve uncertain calls and keep internal RPC retries within one recorded operation. Close cluster resources inside `execute(...)`, and supply any additional fault cleanup as its second action. Assert that meaningful reads and writes succeeded inside the workload action; a valid history alone does not prove the intended workload ran. `LinearizabilityTestRun` saves the history, records failures and requires a valid checker result, so each new workload uses the same failure handling.
 
