@@ -35,9 +35,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 
-import static org.apache.ratis.examples.register.RegisterStateMachine.newCasRequest;
-import static org.apache.ratis.examples.register.RegisterStateMachine.newGetRequest;
-import static org.apache.ratis.examples.register.RegisterStateMachine.newPutRequest;
+import static org.apache.ratis.examples.register.RegisterClient.newCasRequest;
+import static org.apache.ratis.examples.register.RegisterClient.newGetRequest;
+import static org.apache.ratis.examples.register.RegisterClient.newPutRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 

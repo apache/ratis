@@ -148,11 +148,11 @@ for client: `java -cp ./ratis-examples/target/*.jar org.apache.ratis.examples.co
 
 [`RegisterStateMachine`](src/main/java/org/apache/ratis/examples/register/RegisterStateMachine.java) stores independent string registers by key. Each key starts with value `""` and version `0`.
 
-| Request | Behavior |
+| RegisterClient method | Behavior |
 | --- | --- |
-| `newGetRequest(key)` | Return the current value/version without changing state. |
-| `newPutRequest(key, value)` | Replace the value and increment its version, including a write of the same value. |
-| `newCasRequest(key, value, expectedVersion)` | Update only when the current version matches. Otherwise return the current value and version with `success: false`. |
+| `get(key)` | Return the current value and version without changing state. |
+| `put(key, value)` | Replace the value and increment its version, including a write of the same value. |
+| `cas(key, value, expectedVersion)` | Update only when the current version matches. Otherwise return the current value and version with `success: false`. |
 
 A compare-and-set (CAS) request can fail its version check even when the RPC succeeds. For example, after `A → B → A`, the value is back to `A` but its version has changed. A CAS using the original version will fail.
 
@@ -170,30 +170,29 @@ server.start();
 
 The request and reply types are generated from [Examples.proto](../ratis-proto/src/main/proto/Examples.proto). The request has a key and one operation. Put and CAS require a value, and CAS also requires an expected version. The state machine rejects malformed writes before log append and checks the version when applying the committed CAS.
 
-With a `RaftClient` connected to that group, use the static methods on `RegisterStateMachine` to build requests and parse replies.
+Wrap a `RaftClient` connected to that group in a [`RegisterClient`](src/main/java/org/apache/ratis/examples/register/RegisterClient.java). Closing the register client closes the underlying Raft client.
 
 ```java
+import org.apache.ratis.examples.register.RegisterClient;
 import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
-import org.apache.ratis.protocol.Message;
-import static org.apache.ratis.examples.register.RegisterStateMachine.*;
 
-// Send Put and CAS as writes and Get as a read-only request.
-RegisterReplyProto first = parseReply(client.io().send(Message.valueOf(newPutRequest("x", "A"))).getMessage());
-long version = first.getVersion();
-RegisterReplyProto updated = parseReply(client.io().send(Message.valueOf(newCasRequest("x", "B", version))).getMessage());
-RegisterReplyProto stale = parseReply(client.io().send(Message.valueOf(newCasRequest("x", "C", version))).getMessage());
-RegisterReplyProto read = parseReply(client.io().sendReadOnly(Message.valueOf(newGetRequest("x"))).getMessage());
-// For a new key, updated.getSuccess() is true, stale.getSuccess() is false and the read returns "B" at version 2.
+try (RegisterClient client = new RegisterClient(raftClient)) {
+  long version = client.put("x", "A").getVersion();
+  RegisterReplyProto updated = client.cas("x", "B", version);
+  RegisterReplyProto stale = client.cas("x", "C", version);
+  RegisterReplyProto read = client.get("x");
+  // For a new key, updated.getSuccess() is true, stale.getSuccess() is false and the read returns "B" at version 2.
+}
 ```
 
-Enable `Read.Option.LINEARIZABLE` as above when linearizable reads are required. Close clients and servers when finished.
+For asynchronous calls, use `RegisterClient.newGetRequest`, `newPutRequest`, `newCasRequest` and `parseReply` with the Raft client API. Enable `Read.Option.LINEARIZABLE` as above when linearizable reads are required.
 
 Snapshots preserve all register values and versions using length-prefixed UTF-8 strings and atomic file publication. Normal Ratis message-size settings and available memory bound the application.
 
 Run the register and snapshot recovery tests from the repository root.
 
 ```bash
-mvn -pl ratis-examples -am -Dtest=TestRegisterStateMachine,TestRegisterSnapshots test
+mvn -pl ratis-examples -am -Dtest=TestRegisterClient,TestRegisterStateMachine,TestRegisterSnapshots test
 ```
 
 ## Pre-Setup Vagrant Pseudo Cluster

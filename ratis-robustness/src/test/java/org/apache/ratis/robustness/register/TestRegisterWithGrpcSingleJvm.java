@@ -69,9 +69,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
-import static org.apache.ratis.examples.register.RegisterStateMachine.newCasRequest;
-import static org.apache.ratis.examples.register.RegisterStateMachine.newGetRequest;
-import static org.apache.ratis.examples.register.RegisterStateMachine.newPutRequest;
+import static org.apache.ratis.examples.register.RegisterClient.newCasRequest;
+import static org.apache.ratis.examples.register.RegisterClient.newGetRequest;
+import static org.apache.ratis.examples.register.RegisterClient.newPutRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;

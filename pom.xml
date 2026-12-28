@@ -1049,6 +1049,7 @@
           org.apache.ratis.robustness.counter.TestServerArguments,
           org.apache.ratis.robustness.register.TestRegisterHistoryAdapter,
           org.apache.ratis.robustness.TestLinearizabilityTestRun,
+          org.apache.ratis.examples.register.TestRegisterClient,
           org.apache.ratis.examples.register.TestRegisterStateMachine,
           org.apache.ratis.examples.register.TestRegisterSnapshots,
           org.apache.ratis.robustness.register.TestRegisterWithGrpcSingleJvm#testRegisters+testCampaign,

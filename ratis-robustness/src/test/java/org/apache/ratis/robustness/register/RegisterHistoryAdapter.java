@@ -17,7 +17,7 @@
  */
 package org.apache.ratis.robustness.register;
 
-import org.apache.ratis.examples.register.RegisterStateMachine;
+import org.apache.ratis.examples.register.RegisterClient;
 import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
 import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto;
 import org.apache.ratis.protocol.Message;
@@ -75,7 +75,7 @@ public final class RegisterHistoryAdapter
 
   @Override
   public RegisterReplyProto decodeReply(Message message) {
-    return RegisterStateMachine.parseReply(message);
+    return RegisterClient.parseReply(message);
   }
 
   @Override

@@ -47,50 +47,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
-import java.util.Objects;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 
 /** Independent string registers with atomic per-key version checks and durable snapshots. */
 public class RegisterStateMachine extends BaseStateMachine {
-  public static RegisterRequestProto newGetRequest(String key) {
-    return newRequest(key).setGet(RegisterRequestProto.Get.getDefaultInstance()).build();
-  }
-
-  public static RegisterRequestProto newPutRequest(String key, String value) {
-    final RegisterRequestProto.Put.Builder put = RegisterRequestProto.Put.newBuilder()
-        .setValue(validateString(value, "value"));
-    return newRequest(key).setPut(put).build();
-  }
-
-  public static RegisterRequestProto newCasRequest(String key, String value, long version) {
-    if (version < 0) {
-      throw new IllegalArgumentException("Register version must be nonnegative");
-    }
-    return newRequest(key).setCas(RegisterRequestProto.Cas.newBuilder()
-        .setValue(validateString(value, "value")).setVersion(version)).build();
-  }
-
-  private static RegisterRequestProto.Builder newRequest(String key) {
-    if (key.isEmpty()) {
-      throw new IllegalArgumentException("Register key must not be empty");
-    }
-    return RegisterRequestProto.newBuilder().setKey(validateString(key, "key"));
-  }
-
-  public static RegisterReplyProto parseReply(Message message) {
-    final RegisterReplyProto reply;
-    try {
-      reply = RegisterReplyProto.parseFrom(Message.toByteString(message));
-    } catch (InvalidProtocolBufferException e) {
-      throw new IllegalArgumentException("Malformed register reply", e);
-    }
-    if (!reply.hasValue() || !reply.hasVersion() || reply.getVersion() < 0 || !reply.hasSuccess()) {
-      throw new IllegalArgumentException("Invalid register reply");
-    }
-    return reply;
-  }
-
   /** Immutable state stored for each register key. */
   private static final class RegisterState {
     private static final RegisterState INITIAL_STATE = new RegisterState("", 0);
@@ -167,12 +128,9 @@ public class RegisterStateMachine extends BaseStateMachine {
     if (request.getKey().isEmpty()) {
       throw new IllegalArgumentException("Register key must not be empty");
     }
-    return request;
-  }
-
-  private static RegisterRequestProto parseWrite(ByteString data) {
-    final RegisterRequestProto request = parseRequest(data);
     switch (request.getRequestCase()) {
+    case GET:
+      break;
     case PUT:
       if (!request.getPut().hasValue()) {
         throw new IllegalArgumentException("Put requires a value");
@@ -185,7 +143,7 @@ public class RegisterStateMachine extends BaseStateMachine {
       }
       break;
     default:
-      throw new IllegalArgumentException("Expected Put or CAS");
+      throw new IllegalArgumentException("Missing or unknown register operation");
     }
     return request;
   }
@@ -194,8 +152,12 @@ public class RegisterStateMachine extends BaseStateMachine {
   public TransactionContext startTransaction(RaftClientRequest request) throws IOException {
     final TransactionContext transaction = super.startTransaction(request);
     try {
-      parseWrite(Message.toByteString(request.getMessage()));
-    } catch (RuntimeException e) {
+      final RegisterRequestProto write = parseRequest(transaction.getStateMachineLogEntry().getLogData());
+      if (write.hasGet()) {
+        throw new IllegalArgumentException("Expected Put or CAS");
+      }
+      transaction.setStateMachineContext(write);
+    } catch (IllegalArgumentException e) {
       transaction.setException(e);
     }
     return transaction;
@@ -203,12 +165,21 @@ public class RegisterStateMachine extends BaseStateMachine {
 
   @Override
   public synchronized CompletableFuture<Message> applyTransaction(TransactionContext transaction) {
-    final RegisterRequestProto request = parseWrite(transaction.getLogEntry().getStateMachineLogEntry().getLogData());
+    final RegisterRequestProto cached = (RegisterRequestProto) transaction.getStateMachineContext();
+    // Followers and replay must decode the log entry. Never skip an unreadable committed write.
+    final RegisterRequestProto request = cached != null? cached
+        : parseRequest(transaction.getStateMachineLogEntry().getLogData());
+    final TermIndex applied = TermIndex.valueOf(transaction.getLogEntry());
+    if (request.hasGet()) {
+      // A Get has no effect on the registers, so it is safe to advance the index and report the error.
+      updateLastAppliedTermIndex(applied);
+      return JavaUtils.completeExceptionally(new IllegalArgumentException("Unexpected Get at " + applied));
+    }
     final RegisterState current = registers.getOrDefault(request.getKey(), RegisterState.INITIAL_STATE);
     final boolean success = request.hasPut() || request.getCas().getVersion() == current.version;
     final String value = request.hasPut()? request.getPut().getValue() : request.getCas().getValue();
     final RegisterState result = success? new RegisterState(value, Math.addExact(current.version, 1)) : current;
-    updateLastAppliedTermIndex(TermIndex.valueOf(transaction.getLogEntry()));
+    updateLastAppliedTermIndex(applied);
     if (success) {
       registers.put(request.getKey(), result);
     }
@@ -224,7 +195,7 @@ public class RegisterStateMachine extends BaseStateMachine {
       }
       final RegisterState current = registers.getOrDefault(request.getKey(), RegisterState.INITIAL_STATE);
       return CompletableFuture.completedFuture(current.toReply(true));
-    } catch (RuntimeException e) {
+    } catch (IllegalArgumentException e) {
       return JavaUtils.completeExceptionally(e);
     }
   }
@@ -250,14 +221,6 @@ public class RegisterStateMachine extends BaseStateMachine {
     final MD5Hash digest = MD5FileUtil.computeAndSaveMd5ForFile(file);
     storage.updateLatestSnapshot(new SingleFileSnapshotInfo(new FileInfo(file.toPath(), digest), applied));
     return applied.getIndex();
-  }
-
-  private static String validateString(String value, String field) {
-    Objects.requireNonNull(value, field);
-    if (!StandardCharsets.UTF_8.newEncoder().canEncode(value)) {
-      throw new IllegalArgumentException("Register " + field + " must contain well-formed Unicode");
-    }
-    return value;
   }
 
   private static void writeString(DataOutputStream out, String value) throws IOException {
