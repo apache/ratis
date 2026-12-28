@@ -285,9 +285,6 @@ class ReadIndexBatching {
 
     void send(BiFunction<ClientId, ReadRequestTypeProto, CompletableFuture<ReadIndexReplyProto>> readIndexAsyncImpl,
         BiConsumer<ReadIndexReplyProto, Throwable> completion) {
-      if (pending.isEmpty()) {
-        return;
-      }
       // Claim dispatch atomically against cancellation; claimed sends may finish during close.
       if (!state.compareAndSet(State.PENDING, State.SENDING)) {
         return;
@@ -297,7 +294,7 @@ class ReadIndexBatching {
       try {
         // Plain ReadIndex calculation is client-independent, so use the first request's clientId.
         // Read-after-write requests bypass batching to preserve their write-index checks.
-        final Pending first = pending.peek();
+        final Pending first = pending.element();
         replyFuture = readIndexAsyncImpl.apply(first.clientId, first.readRequestType);
       } catch (Throwable t) {
         completion.accept(null, t);
