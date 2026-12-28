@@ -26,6 +26,7 @@ import org.apache.ratis.protocol.Message;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.server.storage.RaftStorage;
 import org.apache.ratis.server.storage.RaftStorageTestUtils;
+import org.apache.ratis.statemachine.impl.SimpleStateMachineStorage;
 import org.apache.ratis.util.LifeCycle;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.File;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -124,5 +127,49 @@ public class TestCounterStateMachine {
       Assertions.assertEquals(9, stateMachine.getState().getCounter());
       Assertions.assertEquals(LifeCycle.State.RUNNING, stateMachine.getLifeCycleState());
     }
+  }
+
+  @Test
+  @Timeout(30)
+  public void testCrashWhileSavingSnapshotPreservesCompletedSnapshot() throws Exception {
+    try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile())) {
+      final CounterStateMachine stateMachine = new CounterStateMachine();
+      stateMachine.getStateMachineStorage().init(storage);
+      final TermIndex applied = TermIndex.valueOf(1, 7);
+      stateMachine.updateState(applied, 7);
+      stateMachine.takeSnapshot();
+      final File snapshot = stateMachine.getStateMachineStorage().getSnapshotFile(
+          applied.getTerm(), applied.getIndex());
+      final String java = new File(new File(System.getProperty("java.home"), "bin"), "java").getPath();
+      final Process child = new ProcessBuilder(java, "-cp",
+          System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+          TestCounterStateMachine.class.getName(), snapshot.getAbsolutePath()).redirectErrorStream(true).start();
+      try {
+        Assertions.assertTrue(child.waitFor(10, TimeUnit.SECONDS));
+        Assertions.assertEquals(2, child.exitValue());
+      } finally {
+        child.destroyForcibly();
+      }
+
+      final CounterStateMachine restarted = new CounterStateMachine();
+      restarted.getStateMachineStorage().init(storage);
+      restarted.reinitialize();
+      Assertions.assertEquals(applied, restarted.getState().getApplied());
+      Assertions.assertEquals(7, restarted.getState().getCounter());
+    }
+  }
+
+  /** Terminate the snapshot writer after opening its output, before the buffered counter is flushed. */
+  public static void main(String[] args) throws IOException {
+    final File snapshot = new File(args[0]);
+    final TermIndex applied = SimpleStateMachineStorage.getTermIndexFromSnapshotFile(snapshot);
+    final CounterStateMachine.CounterState state = new CounterStateMachine.CounterState(applied, 7) {
+      @Override
+      int getCounter() {
+        Runtime.getRuntime().halt(2);
+        throw new AssertionError("The snapshot writer must halt");
+      }
+    };
+    new CounterStateMachine().saveSnapshot(state, snapshot);
   }
 }

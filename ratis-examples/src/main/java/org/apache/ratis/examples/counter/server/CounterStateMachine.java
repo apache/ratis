@@ -34,6 +34,7 @@ import org.apache.ratis.statemachine.impl.SimpleStateMachineStorage;
 import org.apache.ratis.statemachine.impl.SingleFileSnapshotInfo;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
+import org.apache.ratis.util.AtomicFileOutputStream;
 import org.apache.ratis.util.IOUtils;
 import org.apache.ratis.util.JavaUtils;
 import org.apache.ratis.util.MD5FileUtil;
@@ -181,9 +182,9 @@ public class CounterStateMachine extends BaseStateMachine {
   }
 
   void saveSnapshot(CounterState state, File snapshotFile) throws IOException {
-    //write the counter value into the snapshot file
+    // A crash during a rewrite must leave the previous snapshot at this index intact.
     try (ObjectOutputStream out = new ObjectOutputStream(new BufferedOutputStream(
-        Files.newOutputStream(snapshotFile.toPath())))) {
+        new AtomicFileOutputStream(snapshotFile)))) {
       out.writeInt(state.getCounter());
     }
 
