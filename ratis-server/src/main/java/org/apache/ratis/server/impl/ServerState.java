@@ -456,10 +456,10 @@ class ServerState {
   }
 
   void reloadStateMachine(TermIndex snapshotTermIndex) {
+    latestInstalledSnapshot.set(snapshotTermIndex);
     getStateMachineUpdater().reloadStateMachine();
 
     getLog().onSnapshotInstalled(snapshotTermIndex.getIndex());
-    latestInstalledSnapshot.set(snapshotTermIndex);
   }
 
   void close() {

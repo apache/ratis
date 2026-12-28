@@ -175,8 +175,9 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  public void testSnapshotInstalledDuringQuery(boolean installSnapshotEnabled) throws Exception {
+  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
+  public void testSnapshotInstalledDuringQuery(boolean installSnapshotEnabled, boolean completeDuringReload)
+      throws Exception {
     configure(Type.REPLIED_INDEX, installSnapshotEnabled);
     RaftServerConfigKeys.Log.Appender.setSnapshotChunkSizeMax(properties, SizeInBytes.valueOf(1));
     runWithNewCluster(3, cluster -> {
@@ -211,6 +212,9 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
           final SingleFileSnapshotInfo snapshot = leaderState.getStateMachineStorage().getLatestSnapshot();
           assertNotNull(snapshot);
           assertTrue(snapshotIndex > first.getRaftLog().getLastCommittedIndex());
+          if (completeDuringReload) {
+            firstState.reloadGate = new CompletableFuture<>();
+          }
           SNAPSHOT.set(snapshot);
           final LogAppender appender = leader.getRole().getLeaderState().orElseThrow(AssertionError::new)
               .getLogAppender(first.getId()).orElseThrow(AssertionError::new);
@@ -226,10 +230,14 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
                 first.installSnapshot(request).getResult()),
                 100, HUNDRED_MILLIS, "state machine installed snapshot", LOG);
           }
-          JavaUtils.attempt(() -> assertEquals("1", firstState.query(GET).join().getContent().toStringUtf8()),
-              100, HUNDRED_MILLIS, "follower restored snapshot", LOG);
-          JavaUtils.attempt(() -> assertEquals(snapshotIndex, first.getState().getLastAppliedIndex()),
-              100, HUNDRED_MILLIS, "follower completed snapshot reload", LOG);
+          firstState.snapshotRestored.get(10, TimeUnit.SECONDS);
+          assertEquals("1", firstState.query(GET).join().getContent().toStringUtf8());
+          if (completeDuringReload) {
+            assertTrue(first.getState().getLastAppliedIndex() < snapshotIndex);
+          } else {
+            JavaUtils.attempt(() -> assertEquals(snapshotIndex, first.getState().getLastAppliedIndex()),
+                100, HUNDRED_MILLIS, "follower completed snapshot reload", LOG);
+          }
           assertEquals(snapshotIndex, firstState.getLatestSnapshot().getIndex());
           assertFalse(read.isDone(), "The original query must still be waiting after snapshot installation");
 
@@ -238,11 +246,13 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
               () -> read.get(5, TimeUnit.SECONDS));
           assertInstanceOf(ReadException.class, failure.getCause());
           assertFalse(write.isDone());
+          firstState.reloadGate.complete(null);
           flushGate.complete(null);
           assertTrue(write.get(10, TimeUnit.SECONDS).isSuccess());
           assertEquals("1", read(second, GET).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
         } finally {
           firstState.queryGate.complete(null);
+          firstState.reloadGate.complete(null);
           flushGate.complete(null);
           CodeInjectionForTesting.remove(ReplyFlusher.FLUSH);
           SNAPSHOT.set(null);
@@ -288,6 +298,8 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
     private final SimpleStateMachineStorage storage = new SimpleStateMachineStorage();
     private final CompletableFuture<Void> queryEntered = new CompletableFuture<>();
     private final CompletableFuture<Void> queryGate = new CompletableFuture<>();
+    private final CompletableFuture<Void> snapshotRestored = new CompletableFuture<>();
+    private volatile CompletableFuture<Void> reloadGate = CompletableFuture.completedFuture(null);
     private int count;
 
     synchronized int getCount() {
@@ -312,9 +324,13 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
     }
 
     @Override
-    public synchronized void reinitialize() throws IOException {
-      loadSnapshot();
-      super.reinitialize();
+    public void reinitialize() throws IOException {
+      synchronized (this) {
+        loadSnapshot();
+        super.reinitialize();
+      }
+      snapshotRestored.complete(null);
+      reloadGate.join();
     }
 
     @Override

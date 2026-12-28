@@ -33,6 +33,7 @@ import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.impl.MiniRaftCluster;
 import org.apache.ratis.server.impl.ReplyFlusher;
 import org.apache.ratis.statemachine.StateMachine;
+import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.util.CodeInjectionForTesting;
 import org.apache.ratis.util.JavaUtils;
 import org.junit.jupiter.api.Assertions;
@@ -133,6 +134,36 @@ public class TestLinearizableReadRepliedIndexWithGrpc
         }
       }
     });
+  }
+
+  @Test
+  public void testLeaderReadBeforeApplyCompletes() throws Exception {
+    setStateMachine(BlockingApplyStateMachine.class);
+    try {
+      runWithNewCluster(cluster -> {
+        final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
+        final BlockingApplyStateMachine sm = (BlockingApplyStateMachine)leader.getStateMachine();
+        final RaftPeerId follower = cluster.getFollowers().get(0).getId();
+        try (RaftClient writer = cluster.createClient(leader.getId());
+             RaftClient reader = cluster.createClient(follower)) {
+          assertReplyExact(0, reader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+          sm.applyGate = new CompletableFuture<>();
+          try {
+            final CompletableFuture<RaftClientReply> write = writer.async().send(INCREMENT);
+            final long index = sm.incremented.get(10, TimeUnit.SECONDS);
+            assertEquals("1", readOnlyAsync(leader, ClientId.randomId(), ReadRequestTypeProto.getDefaultInstance(),
+                QUERY, null).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+            assertReplyExact(1, reader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+            assertTrue(leader.getInfo().getLastAppliedIndex() < index);
+            assertFalse(write.isDone());
+          } finally {
+            sm.applyGate.complete(null);
+          }
+        }
+      });
+    } finally {
+      setStateMachine(CounterStateMachine.class);
+    }
   }
 
   @ParameterizedTest
@@ -265,6 +296,22 @@ public class TestLinearizableReadRepliedIndexWithGrpc
     } finally {
       blockingReplyFlusher.complete();
       CodeInjectionForTesting.remove(ReplyFlusher.FLUSH);
+    }
+  }
+
+  public static class BlockingApplyStateMachine extends CounterStateMachine {
+    private final CompletableFuture<Long> incremented = new CompletableFuture<>();
+    private volatile CompletableFuture<Void> applyGate;
+
+    @Override
+    public CompletableFuture<Message> applyTransaction(TransactionContext trx) {
+      final CompletableFuture<Message> result = super.applyTransaction(trx);
+      final CompletableFuture<Void> gate = applyGate;
+      if (gate == null) {
+        return result;
+      }
+      incremented.complete(trx.getLogEntry().getIndex());
+      return gate.thenCompose(ignored -> result);
     }
   }
 
