@@ -34,7 +34,7 @@ import org.apache.ratis.server.impl.LogMetadataTests;
 import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.util.JavaUtils;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -56,10 +56,9 @@ public class TestLogMetadataTestsWithGrpc extends LogMetadataTests<MiniRaftClust
     return properties;
   }
 
-  @ParameterizedTest(name = "{0}, sameClient={1}")
-  @CsvSource({"COMMIT_INDEX, false", "COMMIT_INDEX, true", "APPLIED_INDEX, false", "APPLIED_INDEX, true",
-      "REPLIED_INDEX, false", "REPLIED_INDEX, true"})
-  public void testFollowerReadAfterMetadataRecovery(Type type, boolean sameClient) throws Exception {
+  @ParameterizedTest
+  @EnumSource(Type.class)
+  public void testFollowerReadAfterMetadataRecovery(Type type) throws Exception {
     setStateMachine(BlockingStateMachine.class);
     RaftServerConfigKeys.Read.setOption(properties, LINEARIZABLE);
     RaftServerConfigKeys.Read.setLeaderLeaseEnabled(properties, false);
@@ -90,10 +89,9 @@ public class TestLogMetadataTestsWithGrpc extends LogMetadataTests<MiniRaftClust
           JavaUtils.attempt(() -> assertEquals(leader.getId(), restarted.getInfo().getLeaderId()),
               100, HUNDRED_MILLIS, "restarted follower learned the leader", LOG);
           assertEquals(leader.getId(), RaftTestUtil.waitForLeader(cluster).getId());
-          final RaftClient reader = sameClient ? leaderReader : followerReader;
           // APPLIED_INDEX already covers the write submitted to the blocked leader state machine.
           final int expected = type == Type.REPLIED_INDEX ? 0 : 1;
-          assertReplyExact(expected, reader.async().sendReadOnly(QUERY, followerId).get(10, TimeUnit.SECONDS));
+          assertReplyExact(expected, followerReader.async().sendReadOnly(QUERY, followerId).get(10, TimeUnit.SECONDS));
           assertEquals(0, leaderState.getCount());
           assertFalse(write.isDone());
           if (type == Type.APPLIED_INDEX) {
@@ -106,7 +104,7 @@ public class TestLogMetadataTestsWithGrpc extends LogMetadataTests<MiniRaftClust
 
           gate.complete(null);
           assertReplyExact(1, write.get(10, TimeUnit.SECONDS));
-          assertReplyExact(1, reader.async().sendReadOnly(QUERY, followerId).get(10, TimeUnit.SECONDS));
+          assertReplyExact(1, followerReader.async().sendReadOnly(QUERY, followerId).get(10, TimeUnit.SECONDS));
           assertReplyExact(1, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
         } finally {
           gate.complete(null);

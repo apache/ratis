@@ -32,7 +32,6 @@ import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.impl.MiniRaftCluster;
 import org.apache.ratis.server.impl.ReplyFlusher;
-import org.apache.ratis.statemachine.StateMachine;
 import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.util.CodeInjectionForTesting;
 import org.apache.ratis.util.JavaUtils;
@@ -41,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -61,6 +61,17 @@ public class TestLinearizableReadRepliedIndexWithGrpc
   @Override
   public Type readIndexType() {
     return Type.REPLIED_INDEX;
+  }
+
+  private static CompletableFuture<Message> read(RaftServer.Division server, RaftClient client, boolean local)
+      throws IOException {
+    if (local) {
+      return readOnlyAsync(server, ClientId.randomId(), ReadRequestTypeProto.getDefaultInstance(), QUERY, null);
+    }
+    return client.async().sendReadOnly(QUERY, server.getId()).thenApply(reply -> {
+      assertTrue(reply.isSuccess());
+      return reply.getMessage();
+    });
   }
 
   @Test
@@ -85,8 +96,7 @@ public class TestLinearizableReadRepliedIndexWithGrpc
           for (int i = 1; i <= 10; i++) {
             assertReplyExact(i, writer.async().send(INCREMENT).get(10, TimeUnit.SECONDS));
             assertReplyExact(i, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
-            assertEquals(Integer.toString(i), readOnlyAsync(leader, ClientId.randomId(),
-                ReadRequestTypeProto.getDefaultInstance(), QUERY, null)
+            assertEquals(Integer.toString(i), read(leader, leaderReader, true)
                 .get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
             assertReplyExact(i, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
             assertEquals(i, requests.get(), "Only the initial ReadIndex RPC is needed for each follower read");
@@ -112,25 +122,18 @@ public class TestLinearizableReadRepliedIndexWithGrpc
            RaftClient followerReader = cluster.createClient(follower)) {
         assertReplyExact(0, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
         assertReplyExact(0, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
-        CodeInjectionForTesting.put(ReplyFlusher.FLUSH, blockingReplyFlusher);
         try {
-          blockingReplyFlusher.entered.get(10, TimeUnit.SECONDS);
+          blockingReplyFlusher.block();
           final CompletableFuture<RaftClientReply> write = writer.async().send(INCREMENT);
           JavaUtils.attempt(() -> assertEquals(1, stateMachine.getCount()),
               100, HUNDRED_MILLIS, "leader applied increment while write reply is held", LOG);
           assertFalse(write.isDone(), "Write reply must remain held while the leader exposes its applied state");
 
-          if (local) {
-            assertEquals("1", readOnlyAsync(leader, ClientId.randomId(), ReadRequestTypeProto.getDefaultInstance(),
-                QUERY, null).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
-          } else {
-            assertReplyExact(1, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
-          }
+          assertEquals("1", read(leader, leaderReader, local).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
           assertReplyExact(1, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
           assertFalse(write.isDone(), "Read ordering must not require flushing the held write reply");
         } finally {
           blockingReplyFlusher.complete();
-          CodeInjectionForTesting.remove(ReplyFlusher.FLUSH);
         }
       }
     });
@@ -151,8 +154,7 @@ public class TestLinearizableReadRepliedIndexWithGrpc
           try {
             final CompletableFuture<RaftClientReply> write = writer.async().send(INCREMENT);
             final long index = sm.incremented.get(10, TimeUnit.SECONDS);
-            assertEquals("1", readOnlyAsync(leader, ClientId.randomId(), ReadRequestTypeProto.getDefaultInstance(),
-                QUERY, null).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+            assertEquals("1", read(leader, reader, true).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
             assertReplyExact(1, reader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
             assertTrue(leader.getInfo().getLastAppliedIndex() < index);
             assertFalse(write.isDone());
@@ -169,8 +171,7 @@ public class TestLinearizableReadRepliedIndexWithGrpc
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   public void testFollowerReadPreservesReadOrderAfterBecomingLeader(boolean local) throws Exception {
-    getProperties().setClass(MiniRaftCluster.STATEMACHINE_CLASS_KEY,
-        BlockingQueryStateMachine.class, StateMachine.class);
+    setStateMachine(BlockingQueryStateMachine.class);
     try {
       runWithNewCluster(cluster -> {
         final RaftServer.Division previousLeader = RaftTestUtil.waitForLeader(cluster);
@@ -189,19 +190,13 @@ public class TestLinearizableReadRepliedIndexWithGrpc
               .get(10, TimeUnit.SECONDS));
           stateMachine.queryGate = queryGate;
           try {
-            final CompletableFuture<Message> read = local ? readOnlyAsync(nextLeader, ClientId.randomId(),
-                ReadRequestTypeProto.getDefaultInstance(), QUERY, null)
-                : nextLeaderReader.async().sendReadOnly(QUERY, nextLeader.getId()).thenApply(reply -> {
-                  assertTrue(reply.isSuccess());
-                  return reply.getMessage();
-                });
+            final CompletableFuture<Message> read = read(nextLeader, nextLeaderReader, local);
             stateMachine.queryEntered.get(10, TimeUnit.SECONDS);
             assertFalse(nextLeader.getInfo().isLeader(), "Query must start while its server is still a follower");
             assertTrue(followerReader.admin().transferLeadership(nextLeader.getId(), 10_000).isSuccess());
             assertEquals(nextLeader.getId(), RaftTestUtil.waitForLeader(cluster).getId());
 
-            CodeInjectionForTesting.put(ReplyFlusher.FLUSH, blockingReplyFlusher);
-            blockingReplyFlusher.entered.get(10, TimeUnit.SECONDS);
+            blockingReplyFlusher.block();
             final CompletableFuture<RaftClientReply> write = writer.async().send(INCREMENT);
             JavaUtils.attempt(() -> assertEquals(1, stateMachine.getCount()),
                 100, HUNDRED_MILLIS, "new leader applied increment while write reply is held", LOG);
@@ -216,12 +211,11 @@ public class TestLinearizableReadRepliedIndexWithGrpc
           } finally {
             queryGate.complete(null);
             blockingReplyFlusher.complete();
-            CodeInjectionForTesting.remove(ReplyFlusher.FLUSH);
           }
         }
       });
     } finally {
-      getProperties().setClass(MiniRaftCluster.STATEMACHINE_CLASS_KEY, CounterStateMachine.class, StateMachine.class);
+      setStateMachine(CounterStateMachine.class);
     }
   }
 
@@ -251,8 +245,7 @@ public class TestLinearizableReadRepliedIndexWithGrpc
       assertReplyExact(0, f0Client.async().sendReadOnly(QUERY, f0).get());
       assertReplyExact(0, f1Client.async().sendReadOnly(QUERY, f1).get());
 
-      CodeInjectionForTesting.put(ReplyFlusher.FLUSH, blockingReplyFlusher);
-      blockingReplyFlusher.entered.get(10, TimeUnit.SECONDS);
+      blockingReplyFlusher.block();
 
       final int n = 10;
       final List<Reply> writeReplies = new ArrayList<>(n);
@@ -295,7 +288,6 @@ public class TestLinearizableReadRepliedIndexWithGrpc
       }
     } finally {
       blockingReplyFlusher.complete();
-      CodeInjectionForTesting.remove(ReplyFlusher.FLUSH);
     }
   }
 
@@ -334,8 +326,14 @@ public class TestLinearizableReadRepliedIndexWithGrpc
     private final CompletableFuture<Void> future = new CompletableFuture<>();
     private final CompletableFuture<Void> entered = new CompletableFuture<>();
 
+    void block() throws Exception {
+      CodeInjectionForTesting.put(ReplyFlusher.FLUSH, this);
+      entered.get(10, TimeUnit.SECONDS);
+    }
+
     void complete() {
       future.complete(null);
+      CodeInjectionForTesting.remove(ReplyFlusher.FLUSH);
     }
 
     @Override

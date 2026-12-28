@@ -251,23 +251,17 @@ In both modes, the server rejects a stale read if it has not committed `minIndex
     * This reduces the time follower applying logs up to ReadIndex since AppliedIndex ≤ CommitIndex
     * This ReadIndex type can be chosen `Read.ReadIndex.Type.COMMIT_INDEX` read latency is too high.
 
-* `Read.ReadIndex.Type.REPLIED_INDEX` - Use leader's RepliedIndex
-    * At each write reply batch boundary, the leader advances RepliedIndex through completed application, including when the reply batch is empty.
-    * Leader delays replying write requests and only reply them every write batch boundary configurable by `raft.server.read.read-index.replied-index.batch-interval`.
-    * This allows the ReadIndex to advance in a coarser, less frequent steps, so followers are more likely to have already applied past the ReadIndex when a read arrives.
-    * This is most effective on read-heavy, follower-read workloads which prioritizes overall read throughput without consistency sacrifice.
-    * There is a trade-off in increased write latency (up to one `raft.server.read.read-index.replied-index.batch-interval`) per write.
-    * Successful linearizable leader queries also advance the ReadIndex to at least the leader's submitted apply index, even while write replies are held.
+* `Read.ReadIndex.Type.REPLIED_INDEX` - Batch write replies on the leader.
+    * At each batch interval, the leader advances ReadIndex to cover completed application and all writes in the batch, even when the batch is empty.
+    * A successful linearizable leader query also advances ReadIndex to cover the leader's submitted apply index before returning its result.
+    * Batching can reduce how long follower reads wait for application. It delays write replies by up to one batch interval.
     * A follower returns `ReadException` if its submitted apply index after the query exceeds the commit index advertised by the leader.
-    * If the RepliedIndex is set to 0, the behavior is identical to `Read.ReadIndex.Type.APPLIED_INDEX`
 
-All ReadIndex types support linearizable reads when the state machine follows the
-[StateMachine implementation requirements](concept/integration.md#Implementing_StateMachine).
-The types have different write and read performance tradeoffs.
+See [Linearizable reads](concept/integration.md#linearizable-reads) for recovery and retry behavior.
 
 | **Property**    | `raft.server.read.read-index.replied-index.batch-interval`                                                                                  |
 |:----------------|:--------------------------------------------------------------------------------------------------------------------------------------------|
-| **Description** | if `Read.ReadIndex.Type` is `REPLIED_INDEX`, the interval at which held write replies are flushed to clients and `repliedIndex` is advanced |
+| **Description** | if `Read.ReadIndex.Type` is `REPLIED_INDEX`, the interval at which held write replies are flushed to clients and ReadIndex is advanced     |
 | **Type**        | TimeDuration                                                                                                                                |
 | **Default**     | 10ms                                                                                                                                        |
 

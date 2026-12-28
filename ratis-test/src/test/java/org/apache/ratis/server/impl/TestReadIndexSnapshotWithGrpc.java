@@ -29,7 +29,6 @@ import org.apache.ratis.proto.RaftProtos.RoleInfoProto;
 import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientReply;
-import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.protocol.exceptions.ReadException;
@@ -39,10 +38,7 @@ import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.leader.LogAppender;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.server.storage.FileInfo;
-import org.apache.ratis.server.storage.RaftStorage;
-import org.apache.ratis.statemachine.TransactionContext;
-import org.apache.ratis.statemachine.impl.BaseStateMachine;
-import org.apache.ratis.statemachine.impl.SimpleStateMachineStorage;
+import org.apache.ratis.statemachine.impl.SimpleStateMachine4Testing;
 import org.apache.ratis.statemachine.impl.SingleFileSnapshotInfo;
 import org.apache.ratis.util.CodeInjectionForTesting;
 import org.apache.ratis.util.JavaUtils;
@@ -53,7 +49,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -94,6 +89,31 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
     RaftServerConfigKeys.Read.ReadIndex.setType(properties, type);
   }
 
+  private static void blockReplyFlusher(CompletableFuture<Void> gate) throws Exception {
+    final CompletableFuture<Void> entered = new CompletableFuture<>();
+    CodeInjectionForTesting.put(ReplyFlusher.FLUSH, (local, remote, args) -> {
+      entered.complete(null);
+      gate.join();
+      return true;
+    });
+    entered.get(10, TimeUnit.SECONDS);
+  }
+
+  private SingleFileSnapshotInfo takeSnapshot(RaftServer.Division leader, int count) throws Exception {
+    final SimpleStateMachine4Testing sm = SimpleStateMachine4Testing.get(leader);
+    JavaUtils.attempt(() -> {
+      assertEquals(count, sm.getContent().length);
+      assertTrue(leader.getInfo().getLastAppliedIndex() >= sm.getContent()[count - 1].getIndex());
+    }, 100, HUNDRED_MILLIS, "leader applied all entries", LOG);
+    final long index = sm.takeSnapshot();
+    final SingleFileSnapshotInfo snapshot = sm.getStateMachineStorage().getLatestSnapshot();
+    assertNotNull(snapshot);
+    assertEquals(index, snapshot.getIndex());
+    assertEquals(Files.size(snapshot.getFile().getPath()), snapshot.getFile().getFileSize());
+    SNAPSHOT.set(snapshot);
+    return snapshot;
+  }
+
   @ParameterizedTest
   @CsvSource({"COMMIT_INDEX, true", "COMMIT_INDEX, false", "APPLIED_INDEX, true", "APPLIED_INDEX, false",
       "REPLIED_INDEX, true", "REPLIED_INDEX, false"})
@@ -104,46 +124,33 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
     RaftServerConfigKeys.Log.setPurgePreservationLogNum(properties, 0);
     runWithNewCluster(3, cluster -> {
       final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
-      final SnapshotStateMachine sm = (SnapshotStateMachine)leader.getStateMachine();
       final RaftPeerId f1 = cluster.getFollowers().get(0).getId();
       final RaftServer.Division f2 = cluster.getFollowers().get(1);
       final CompletableFuture<Void> gate = new CompletableFuture<>();
-      final CompletableFuture<Void> entered = new CompletableFuture<>();
       final int n = 16;
       try (RaftClient writer = cluster.createClient(leader.getId());
            RaftClient reader = cluster.createClient(f2.getId())) {
         assertEquals("0", reader.async().sendReadOnly(GET, f2.getId())
             .get(10, TimeUnit.SECONDS).getMessage().getContent().toStringUtf8());
         cluster.killServer(f1);
-        if (type == Type.REPLIED_INDEX) {
-          CodeInjectionForTesting.put(ReplyFlusher.FLUSH, (local, remote, args) -> {
-            entered.complete(null);
-            gate.join();
-            return true;
-          });
-        }
         try {
           if (type == Type.REPLIED_INDEX) {
-            entered.get(10, TimeUnit.SECONDS);
+            blockReplyFlusher(gate);
           }
           final List<CompletableFuture<RaftClientReply>> writes = new ArrayList<>();
           for (int i = 0; i < n; i++) {
             writes.add(writer.async().send(Message.valueOf(i + "-" + new String(new char[512]).replace('\0', 'x'))));
           }
-          JavaUtils.attempt(() -> assertEquals(n, sm.getCount()),
-              100, HUNDRED_MILLIS, "leader applied all entries", LOG);
-          final long snapshotIndex = sm.takeSnapshot();
-          SNAPSHOT.set(sm.getStateMachineStorage().getLatestSnapshot());
-          assertTrue(snapshotIndex >= n);
+          final long snapshotIndex = takeSnapshot(leader, n).getIndex();
           leader.getRaftLog().purge(snapshotIndex).get(10, TimeUnit.SECONDS);
           assertTrue(leader.getRaftLog().getStartIndex() > 1, "logs must require snapshot installation");
           if (type == Type.REPLIED_INDEX) {
-            assertEquals(0, ((SnapshotStateMachine)f2.getStateMachine()).getCount());
+            assertEquals(0, SimpleStateMachine4Testing.get(f2).getContent().length);
             assertTrue(writes.stream().noneMatch(CompletableFuture::isDone));
           }
           final RaftServer.Division restarted = cluster.restartServer(f1, false);
           JavaUtils.attempt(() -> assertEquals(n,
-              ((SnapshotStateMachine)restarted.getStateMachine()).getCount()),
+              SimpleStateMachine4Testing.get(restarted).getContent().length),
               150, HUNDRED_MILLIS, "follower installed snapshot", LOG);
           assertNotNull(restarted.getStateMachine().getLatestSnapshot());
           assertEquals(snapshotIndex, restarted.getStateMachine().getLatestSnapshot().getIndex());
@@ -179,43 +186,30 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
   public void testSnapshotInstalledDuringQuery(boolean installSnapshotEnabled, boolean completeDuringReload)
       throws Exception {
     configure(Type.REPLIED_INDEX, installSnapshotEnabled);
-    RaftServerConfigKeys.Log.Appender.setSnapshotChunkSizeMax(properties, SizeInBytes.valueOf(1));
+    RaftServerConfigKeys.Log.Appender.setSnapshotChunkSizeMax(properties, SizeInBytes.valueOf(64));
     runWithNewCluster(3, cluster -> {
       final RaftServerImpl leader = (RaftServerImpl)RaftTestUtil.waitForLeader(cluster);
-      final SnapshotStateMachine leaderState = (SnapshotStateMachine)leader.getStateMachine();
       final RaftServerImpl first = (RaftServerImpl)cluster.getFollowers().get(0);
       final SnapshotStateMachine firstState = (SnapshotStateMachine)first.getStateMachine();
       final RaftServer.Division second = cluster.getFollowers().get(1);
       final CompletableFuture<Void> flushGate = new CompletableFuture<>();
-      final CompletableFuture<Void> flushEntered = new CompletableFuture<>();
       try (RaftClient writer = cluster.createClient(leader.getId())) {
         assertEquals("0", read(first, GET).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
         assertEquals("0", read(second, GET).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
         final CompletableFuture<Message> read = read(first, WAIT);
-        firstState.queryEntered.get(10, TimeUnit.SECONDS);
-        CodeInjectionForTesting.put(ReplyFlusher.FLUSH, (local, remote, args) -> {
-          flushEntered.complete(null);
-          flushGate.join();
-          return true;
-        });
         try {
-          flushEntered.get(10, TimeUnit.SECONDS);
+          firstState.queryEntered.get(10, TimeUnit.SECONDS);
+          blockReplyFlusher(flushGate);
           final CompletableFuture<RaftClientReply> write = writer.async().send(Message.valueOf("INCREMENT"));
-          JavaUtils.attempt(() -> assertEquals("1", leaderState.query(GET).join().getContent().toStringUtf8()),
-              100, HUNDRED_MILLIS, "leader applied increment", LOG);
-          assertEquals("0", firstState.query(GET).join().getContent().toStringUtf8());
-          assertEquals(0, first.getRaftLog().getLastCommittedIndex());
+          final SingleFileSnapshotInfo snapshot = takeSnapshot(leader, 1);
+          final long snapshotIndex = snapshot.getIndex();
+          assertEquals(0, firstState.getContent().length);
           assertFalse(read.isDone());
           assertFalse(write.isDone());
-
-          final long snapshotIndex = leaderState.takeSnapshot();
-          final SingleFileSnapshotInfo snapshot = leaderState.getStateMachineStorage().getLatestSnapshot();
-          assertNotNull(snapshot);
           assertTrue(snapshotIndex > first.getRaftLog().getLastCommittedIndex());
           if (completeDuringReload) {
             firstState.reloadGate = new CompletableFuture<>();
           }
-          SNAPSHOT.set(snapshot);
           final LogAppender appender = leader.getRole().getLeaderState().orElseThrow(AssertionError::new)
               .getLogAppender(first.getId()).orElseThrow(AssertionError::new);
           if (installSnapshotEnabled) {
@@ -231,7 +225,7 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
                 100, HUNDRED_MILLIS, "state machine installed snapshot", LOG);
           }
           firstState.snapshotRestored.get(10, TimeUnit.SECONDS);
-          assertEquals("1", firstState.query(GET).join().getContent().toStringUtf8());
+          assertEquals(1, firstState.getContent().length);
           if (completeDuringReload) {
             assertTrue(first.getState().getLastAppliedIndex() < snapshotIndex);
           } else {
@@ -294,54 +288,28 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
     });
   }
 
-  public static class SnapshotStateMachine extends BaseStateMachine {
-    private final SimpleStateMachineStorage storage = new SimpleStateMachineStorage();
+  public static class SnapshotStateMachine extends SimpleStateMachine4Testing {
     private final CompletableFuture<Void> queryEntered = new CompletableFuture<>();
     private final CompletableFuture<Void> queryGate = new CompletableFuture<>();
     private final CompletableFuture<Void> snapshotRestored = new CompletableFuture<>();
     private volatile CompletableFuture<Void> reloadGate = CompletableFuture.completedFuture(null);
-    private int count;
 
-    synchronized int getCount() {
-      return count;
+    // SimpleStateMachine4Testing writes directly to the snapshot file. Hide its preallocated size until close.
+    @Override
+    public synchronized long takeSnapshot() {
+      return super.takeSnapshot();
     }
 
     @Override
-    public void initialize(RaftServer server, RaftGroupId groupId, RaftStorage raftStorage) throws IOException {
-      getLifeCycle().startAndTransition(() -> {
-        super.initialize(server, groupId, raftStorage);
-        storage.init(raftStorage);
-        loadSnapshot();
-      });
-    }
-
-    private synchronized void loadSnapshot() throws IOException {
-      final SingleFileSnapshotInfo snapshot = storage.loadLatestSnapshot();
-      if (snapshot != null) {
-        updateLastAppliedTermIndex(snapshot.getTermIndex());
-        count = Integer.parseInt(new String(Files.readAllBytes(snapshot.getFile().getPath()), StandardCharsets.UTF_8));
-      }
+    public synchronized SingleFileSnapshotInfo getLatestSnapshot() {
+      return getStateMachineStorage().getLatestSnapshot();
     }
 
     @Override
     public void reinitialize() throws IOException {
-      synchronized (this) {
-        loadSnapshot();
-        super.reinitialize();
-      }
+      super.reinitialize();
       snapshotRestored.complete(null);
       reloadGate.join();
-    }
-
-    @Override
-    public SimpleStateMachineStorage getStateMachineStorage() {
-      return storage;
-    }
-
-    @Override
-    public synchronized CompletableFuture<Message> applyTransaction(TransactionContext trx) {
-      updateLastAppliedTermIndex(TermIndex.valueOf(trx.getLogEntry()));
-      return CompletableFuture.completedFuture(Message.valueOf(Integer.toString(++count)));
     }
 
     @Override
@@ -350,20 +318,7 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
         queryEntered.complete(null);
         return queryGate.thenCompose(ignored -> query(GET));
       }
-      return CompletableFuture.completedFuture(Message.valueOf(Integer.toString(count)));
-    }
-
-    @Override
-    public synchronized long takeSnapshot() throws IOException {
-      final TermIndex index = getLastAppliedTermIndex();
-      if (getLatestSnapshot() != null && getLatestSnapshot().getIndex() == index.getIndex()) {
-        return index.getIndex();
-      }
-      final Path path = storage.getSnapshotFile(index.getTerm(), index.getIndex()).toPath();
-      Files.write(path, Integer.toString(count).getBytes(StandardCharsets.UTF_8));
-      final FileInfo file = new FileInfo(path, MD5FileUtil.computeAndSaveMd5ForFile(path.toFile()));
-      storage.updateLatestSnapshot(new SingleFileSnapshotInfo(file, index));
-      return index.getIndex();
+      return CompletableFuture.completedFuture(Message.valueOf(Integer.toString(getContent().length)));
     }
 
     @Override
@@ -374,10 +329,11 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
       }
       return CompletableFuture.supplyAsync(() -> {
         try {
-          final Path path = storage.getSnapshotFile(source.getTermIndex().getTerm(), source.getIndex()).toPath();
+          final Path path = getStateMachineStorage().getSnapshotFile(
+              source.getTermIndex().getTerm(), source.getIndex()).toPath();
           Files.copy(source.getFile().getPath(), path, StandardCopyOption.REPLACE_EXISTING);
           final FileInfo file = new FileInfo(path, MD5FileUtil.computeAndSaveMd5ForFile(path.toFile()));
-          storage.updateLatestSnapshot(new SingleFileSnapshotInfo(file, source.getTermIndex()));
+          getStateMachineStorage().updateLatestSnapshot(new SingleFileSnapshotInfo(file, source.getTermIndex()));
           return source.getTermIndex();
         } catch (IOException e) {
           throw new CompletionException(e);

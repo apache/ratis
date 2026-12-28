@@ -106,9 +106,6 @@ class ReadRequestHandler {
   }
 
   private void onReadCompleted() {
-    if (!useRepliedIndex) {
-      return;
-    }
     final LeaderStateImpl leader = server.getRole().getLeaderState().orElse(null);
     if (leader != null) {
       leader.onReadCompleted();
@@ -209,14 +206,8 @@ class ReadRequestHandler {
     } else {
       throw new IllegalStateException("Unexpected read option: " + readOption);
     }
-    return read.thenComposeAsync(ignored -> stateMachine.query(queryMessage),
-        executor != null ? executor : server.getServerExecutor())
-        .thenApply(message -> {
-          if (!readRequestType.getPreferNonLinearizable()) {
-            onReadCompleted();
-          }
-          return message;
-        });
+    return read.thenComposeAsync(ignored -> queryStateMachine(queryMessage, readRequestType),
+        executor != null ? executor : server.getServerExecutor());
   }
 
   CompletableFuture<Long> readIndexAsync(ClientId clientId, ReadRequestTypeProto readRequestType) throws IOException {
@@ -252,12 +243,6 @@ class ReadRequestHandler {
               () -> getReadExceptionIfInstallingSnapshot("read")))
           .thenCompose(readIndex -> isDummyRead(request)
               ? CompletableFuture.completedFuture(server.newSuccessReply(request)) : queryStateMachine(request))
-          .thenApply(reply -> {
-            if (reply.isSuccess()) {
-              onReadCompleted();
-            }
-            return reply;
-          })
           .exceptionally(e -> readException2Reply(request, e));
     } else {
       throw new IllegalStateException("Unexpected read option: " + readOption);
@@ -285,7 +270,18 @@ class ReadRequestHandler {
     if (request.getType().getRead().getDummy()) {
       return dummySuccessReply;
     }
-    return processQueryFuture(stateMachine.query(request.getMessage()), request);
+    return processQueryFuture(queryStateMachine(request.getMessage(), request.getType().getRead()), request);
+  }
+
+  private CompletableFuture<Message> queryStateMachine(Message message, ReadRequestTypeProto type) {
+    final CompletableFuture<Message> query = stateMachine.query(message);
+    if (!useRepliedIndex || type.getPreferNonLinearizable()) {
+      return query;
+    }
+    return query.thenApply(result -> {
+      onReadCompleted();
+      return result;
+    });
   }
 
   private CompletableFuture<RaftClientReply> processQueryFuture(

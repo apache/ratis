@@ -52,7 +52,6 @@ import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.server.raftlog.LogEntryHeader;
 import org.apache.ratis.server.raftlog.LogProtoUtils;
 import org.apache.ratis.server.raftlog.RaftLog;
-import org.apache.ratis.server.raftlog.RaftLogIndex;
 import org.apache.ratis.server.util.ServerStringUtils;
 import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.util.CodeInjectionForTesting;
@@ -376,7 +375,6 @@ class LeaderStateImpl implements LeaderState {
   private final LeaderTracer leaderTracer;
 
   private final ReadIndexHeartbeats readIndexHeartbeats;
-  private final RaftLogIndex lastReadIndex;
   private final RaftServerConfigKeys.Read.ReadIndex.Type readIndexType;
   private final Supplier<Long> readIndexSupplier;
   private final boolean leaderHeartbeatCheckEnabled;
@@ -422,25 +420,20 @@ class LeaderStateImpl implements LeaderState {
     }
 
     this.readIndexType = RaftServerConfigKeys.Read.ReadIndex.type(properties);
-    this.lastReadIndex = readIndexType != Type.REPLIED_INDEX ? null
-        : new RaftLogIndex("lastReadIndex", RaftLog.INVALID_LOG_INDEX);
-    final Supplier<Long> supplier;
     switch (readIndexType) {
     case REPLIED_INDEX:
-      this.replyFlusher = new ReplyFlusher(server.getId(), state.getLastAppliedIndex(),
-          RaftServerConfigKeys.Read.ReadIndex.repliedIndexBatchInterval(properties),
-          state::getLastAppliedIndex);
-      supplier = replyFlusher::getRepliedIndex;
+      this.replyFlusher = new ReplyFlusher(server.getId(), state::getLastAppliedIndex,
+          RaftServerConfigKeys.Read.ReadIndex.repliedIndexBatchInterval(properties));
+      readIndexSupplier = replyFlusher::getReadIndex;
       break;
     case APPLIED_INDEX:
       // Use the submitted index so that the read index covers every write which may have been replied.
-      supplier = () -> server.getState().getSubmittedApplyIndex();
+      readIndexSupplier = () -> server.getState().getSubmittedApplyIndex();
       break;
     case COMMIT_INDEX:
     default:
-      supplier = () -> server.getRaftLog().getLastCommittedIndex();
+      readIndexSupplier = () -> server.getRaftLog().getLastCommittedIndex();
     }
-    readIndexSupplier = lastReadIndex == null ? supplier : () -> Math.max(supplier.get(), lastReadIndex.get());
     this.leaderHeartbeatCheckEnabled = RaftServerConfigKeys.Read
         .leaderHeartbeatCheckEnabled(properties);
 
@@ -1215,12 +1208,8 @@ class LeaderStateImpl implements LeaderState {
   }
 
   void onReadCompleted() {
-    if (lastReadIndex == null) {
-      return;
-    }
-    // A query can expose applied writes whose replies are still held by the reply flusher.
-    // Publish a bound after the query completes, before its result can cause a later read on another server.
-    lastReadIndex.updateToMax(server.getState().getSubmittedApplyIndex(), info -> LOG.debug("{}: {}", name, info));
+    // A query can expose writes before their apply futures complete or their replies are flushed.
+    replyFlusher.updateReadIndex(server.getState().getSubmittedApplyIndex());
   }
 
   /**

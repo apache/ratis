@@ -59,25 +59,21 @@ are serializable containers that carry your application's operations from client
 `StateMachine`. The `Message` interface is simple but designing your message types thoughtfully
 affects both performance and maintainability.
 
-#### Implementing StateMachine
+#### Linearizable reads
 
-Ratis may call `query()` and `queryStale()` while `applyTransaction()` is in progress. State machines must
-coordinate concurrent access to their state and complete the application future only after applying the changes.
+Configure the same read option and ReadIndex type on all peers. Complete the `applyTransaction()`
+future only after applying the entry's changes.
 
-With linearizable `APPLIED_INDEX` or `REPLIED_INDEX` reads, startup ignores the committed index recorded
-in log metadata. Entries after the recovered snapshot are applied once commitment is established through
-Raft. This gives up metadata-based recovery without a leader in these modes; `COMMIT_INDEX` and
-non-linearizable reads retain their existing recovery behavior. Configure the same read option and
-ReadIndex type on all peers.
+With `APPLIED_INDEX` or `REPLIED_INDEX`, a restarting server ignores the commit index stored in log
+metadata because it can exceed the leader's ReadIndex. Applying entries after the recovered snapshot
+requires a leader to establish commitment.
 
-With `REPLIED_INDEX`, installing a snapshot can advance a follower beyond the commit index advertised
-by the leader. If the follower's submitted apply index is still ahead when a query completes, the follower
-returns `ReadException`. The blocking client may retry the same peer according to its retry policy.
-To retry on another peer, the application must select it explicitly.
+With `REPLIED_INDEX`, a snapshot can advance a follower beyond the commit index advertised by the
+leader. If the follower is still ahead when a query completes, it returns `ReadException`. The blocking
+client may retry the same peer. To retry on another peer, select it explicitly.
 
-The experimental `readIndexAsync()` API only establishes a barrier before an application-owned query.
-It cannot publish the state observed by that later query. With `REPLIED_INDEX`, use the Ratis query
-wrapper for the query-completion checks.
+For embedded `REPLIED_INDEX` reads, use `readOnlyAsync()`. The experimental `readIndexAsync()` only
+establishes a barrier and cannot account for state observed by a subsequent application-owned query.
 
 #### Client API Patterns
 

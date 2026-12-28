@@ -82,7 +82,7 @@ public class TestReadIndex {
   public void testStaleReadWaitForApply(boolean waitForApply) throws Exception {
     final RaftProperties properties = new RaftProperties();
     RaftServerConfigKeys.Read.StaleRead.setWaitForApplyEnabled(properties, waitForApply);
-    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.DEFAULT, Type.COMMIT_INDEX, properties);
+    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.DEFAULT, properties);
     final Message query = Message.valueOf("query");
     final RaftClientRequest request = RaftClientRequest.newBuilder().setClientId(fixture.clientId)
         .setServerId(fixture.memberId.getPeerId()).setGroupId(fixture.memberId.getGroupId())
@@ -138,7 +138,9 @@ public class TestReadIndex {
 
   @Test
   public void testFollowerReadRequiresCurrentLeaderCommit() throws Exception {
-    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE, Type.REPLIED_INDEX);
+    final RaftProperties properties = new RaftProperties();
+    RaftServerConfigKeys.Read.ReadIndex.setType(properties, Type.REPLIED_INDEX);
+    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE, properties);
     final ServerState state = fixture.server.getState();
     when(state.getLeaderId()).thenReturn(fixture.leaderId);
     when(state.getCurrentTerm()).thenReturn(2L);
@@ -147,6 +149,13 @@ public class TestReadIndex {
     fixture.reply.complete(fixture.successReply(9));
     final Message query = Message.valueOf("query");
     when(fixture.stateMachine.query(query)).thenReturn(CompletableFuture.completedFuture(Message.EMPTY));
+
+    final RaftClientRequest dummy = RaftClientRequest.newBuilder().setClientId(fixture.clientId)
+        .setServerId(fixture.memberId.getPeerId()).setGroupId(fixture.memberId.getGroupId())
+        .setType(RaftClientRequest.readRequestType(false, false, true)).setMessage(query).build();
+    Assertions.assertTrue(fixture.handler.readAsync(dummy).join().isSuccess());
+    verify(fixture.stateMachine, never()).query(any());
+    verify(state, never()).getSubmittedApplyIndex();
 
     fixture.handler.updateLeaderCommit(fixture.leaderId, 2, 10);
     fixture.handler.resetLeaderCommit();
@@ -287,10 +296,9 @@ public class TestReadIndex {
   }
 
   @ParameterizedTest
-  @CsvSource({"COMMIT_INDEX, false", "COMMIT_INDEX, true", "APPLIED_INDEX, false", "APPLIED_INDEX, true",
-      "REPLIED_INDEX, false", "REPLIED_INDEX, true"})
-  public void testLocalReadOnlyQueryFailure(Type type, boolean synchronous) throws Exception {
-    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE, type);
+  @ValueSource(booleans = {false, true})
+  public void testLocalReadOnlyQueryFailure(boolean synchronous) throws Exception {
+    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE);
     fixture.reads.getAppliedIndexConsumer().accept(10);
     fixture.reply.complete(fixture.successReply(10));
     final Message query = Message.valueOf("query");
@@ -309,9 +317,9 @@ public class TestReadIndex {
   }
 
   @ParameterizedTest
-  @CsvSource({"COMMIT_INDEX, false", "COMMIT_INDEX, true", "REPLIED_INDEX, false", "REPLIED_INDEX, true"})
-  public void testLocalReadOnlyBarrierFailure(Type type, boolean afterConfirmation) throws Exception {
-    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE, type);
+  @ValueSource(booleans = {false, true})
+  public void testLocalReadOnlyBarrierFailure(boolean afterConfirmation) throws Exception {
+    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE);
     final CompletableFuture<Message> read = fixture.handler.readOnlyAsync(fixture.clientId,
         fixture.readType, Message.valueOf("query"), null);
     final ReadException failure = new ReadException("read failed");
@@ -538,16 +546,11 @@ public class TestReadIndex {
     private final ReadRequestHandler handler;
 
     Fixture(RaftServerConfigKeys.Read.Option option) throws IOException {
-      this(option, Type.COMMIT_INDEX);
+      this(option, new RaftProperties());
     }
 
-    Fixture(RaftServerConfigKeys.Read.Option option, Type type) throws IOException {
-      this(option, type, new RaftProperties());
-    }
-
-    Fixture(RaftServerConfigKeys.Read.Option option, Type type, RaftProperties properties) throws IOException {
+    Fixture(RaftServerConfigKeys.Read.Option option, RaftProperties properties) throws IOException {
       RaftServerConfigKeys.Read.setOption(properties, option);
-      RaftServerConfigKeys.Read.ReadIndex.setType(properties, type);
       reads = new ReadRequests(properties);
       when(server.getId()).thenReturn(memberId.getPeerId());
       when(server.getState().getMemberId()).thenReturn(memberId);
