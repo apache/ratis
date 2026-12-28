@@ -150,9 +150,9 @@ for client: `java -cp ./ratis-examples/target/*.jar org.apache.ratis.examples.co
 
 | Request | Behavior |
 | --- | --- |
-| `Request.get(key)` | Return the current value/version without changing state. |
-| `Request.put(key, value)` | Replace the value and increment its version, including a write of the same value. |
-| `Request.cas(key, value, expectedVersion)` | Update only when the current version matches. Otherwise return the current value and version with `success: false`. |
+| `newGetRequest(key)` | Return the current value/version without changing state. |
+| `newPutRequest(key, value)` | Replace the value and increment its version, including a write of the same value. |
+| `newCasRequest(key, value, expectedVersion)` | Update only when the current version matches. Otherwise return the current value and version with `success: false`. |
 
 A compare-and-set (CAS) request can fail its version check even when the RPC succeeds. For example, after `A → B → A`, the value is back to `A` but its version has changed. A CAS using the original version will fail.
 
@@ -168,19 +168,25 @@ RaftServer server = RaftServer.newBuilder()
 server.start();
 ```
 
-With a `RaftClient` connected to that group, use the nested `RegisterStateMachine.Request` and `RegisterStateMachine.Reply` types.
+The request and reply types are generated from [Examples.proto](../ratis-proto/src/main/proto/Examples.proto). The request has a key and one operation. Put and CAS require a value, and CAS also requires an expected version. The state machine rejects malformed writes before log append and checks the version when applying the committed CAS.
+
+With a `RaftClient` connected to that group, use the static methods on `RegisterStateMachine` to build requests and parse replies.
 
 ```java
-Reply first = Reply.parse(client.io().send(Request.put("x", "A").toMessage()).getMessage());
-Reply updated = Reply.parse(client.io().send(Request.cas("x", "B", first.getVersion()).toMessage()).getMessage());
-Reply stale = Reply.parse(client.io().send(Request.cas("x", "C", first.getVersion()).toMessage()).getMessage());
-Reply read = Reply.parse(client.io().sendReadOnly(Request.get("x").toMessage()).getMessage());
-// For a new key, the first CAS succeeds and the second fails. The read returns "B" at version 2.
+import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
+import org.apache.ratis.protocol.Message;
+import static org.apache.ratis.examples.register.RegisterStateMachine.*;
+
+// Send Put and CAS as writes and Get as a read-only request.
+RegisterReplyProto first = parseReply(client.io().send(Message.valueOf(newPutRequest("x", "A"))).getMessage());
+long version = first.getVersion();
+RegisterReplyProto updated = parseReply(client.io().send(Message.valueOf(newCasRequest("x", "B", version))).getMessage());
+RegisterReplyProto stale = parseReply(client.io().send(Message.valueOf(newCasRequest("x", "C", version))).getMessage());
+RegisterReplyProto read = parseReply(client.io().sendReadOnly(Message.valueOf(newGetRequest("x"))).getMessage());
+// For a new key, updated.getSuccess() is true, stale.getSuccess() is false and the read returns "B" at version 2.
 ```
 
-Send Get through the read-only client interface, and Put/CAS through the write interface. Enable `Read.Option.LINEARIZABLE` as above when linearizable reads are required. Close clients and servers when finished.
-
-JSON requests contain `function` and `key`, plus `value` for Put/CAS and `version` for CAS. Replies contain `value`, `version` and `success`. The state machine rejects malformed writes before appending them to the log and checks CAS versions when applying committed commands.
+Enable `Read.Option.LINEARIZABLE` as above when linearizable reads are required. Close clients and servers when finished.
 
 Snapshots preserve all register values and versions using length-prefixed UTF-8 strings and atomic file publication. Normal Ratis message-size settings and available memory bound the application.
 

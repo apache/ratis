@@ -79,3 +79,27 @@ message StreamWriteReplyProto {
   bool isSuccess = 1;
   uint64 byteWritten = 2;
 }
+
+message RegisterRequestProto {
+  message Get {}
+  message Put {
+    optional string value = 1;
+  }
+  message Cas {
+    optional string value = 1;
+    optional int64 version = 2;
+  }
+
+  string key = 1;
+  oneof request {
+    Get get = 2;
+    Put put = 3;
+    Cas cas = 4;
+  }
+}
+
+message RegisterReplyProto {
+  optional string value = 1;
+  optional int64 version = 2;
+  optional bool success = 3;
+}
