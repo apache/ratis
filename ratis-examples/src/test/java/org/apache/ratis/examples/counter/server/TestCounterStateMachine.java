@@ -24,11 +24,17 @@ import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
 import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.server.protocol.TermIndex;
+import org.apache.ratis.server.storage.RaftStorage;
+import org.apache.ratis.server.storage.RaftStorageTestUtils;
+import org.apache.ratis.util.LifeCycle;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,6 +44,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Regression tests for applying and recovering the example counter. */
 public class TestCounterStateMachine {
+  @TempDir
+  private Path directory;
 
   @ParameterizedTest(name = "restore={0}")
   @ValueSource(booleans = {false, true})
@@ -93,6 +101,28 @@ public class TestCounterStateMachine {
         executor.shutdownNow();
         Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
       }
+    }
+  }
+
+  @Test
+  public void testReinitializeResumesAfterSnapshotInstallation() throws Exception {
+    try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile())) {
+      final CounterStateMachine stateMachine = new CounterStateMachine();
+      stateMachine.getStateMachineStorage().init(storage);
+      stateMachine.updateState(TermIndex.valueOf(1, 5), 5);
+      stateMachine.getLifeCycle().transition(LifeCycle.State.STARTING);
+      stateMachine.getLifeCycle().transition(LifeCycle.State.RUNNING);
+
+      final TermIndex installed = TermIndex.valueOf(1, 9);
+      stateMachine.saveSnapshot(new CounterStateMachine.CounterState(installed, 9),
+          stateMachine.getStateMachineStorage().getSnapshotFile(installed.getTerm(), installed.getIndex()));
+      stateMachine.pause();
+      Assertions.assertEquals(LifeCycle.State.PAUSED, stateMachine.getLifeCycleState());
+      stateMachine.reinitialize();
+
+      Assertions.assertEquals(installed, stateMachine.getState().getApplied());
+      Assertions.assertEquals(9, stateMachine.getState().getCounter());
+      Assertions.assertEquals(LifeCycle.State.RUNNING, stateMachine.getLifeCycleState());
     }
   }
 }

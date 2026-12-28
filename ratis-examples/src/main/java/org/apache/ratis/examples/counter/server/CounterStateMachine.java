@@ -142,13 +142,14 @@ public class CounterStateMachine extends BaseStateMachine {
   }
 
   /**
-   * Simply load the latest snapshot.
+   * Load the latest snapshot before resuming the state machine.
    *
    * @throws IOException if it fails to load the state.
    */
   @Override
   public void reinitialize() throws IOException {
     load(storage.loadLatestSnapshot());
+    super.reinitialize();
   }
 
   @Override
