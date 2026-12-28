@@ -144,6 +144,52 @@ for server: `java -cp ./ratis-examples/target/*.jar org.apache.ratis.examples.co
 replace {serverIndex} with 0, 1, or 2
 for client: `java -cp ./ratis-examples/target/*.jar org.apache.ratis.examples.counter.client.CounterClient`
 
+## Example 4: Versioned Register
+
+[`RegisterStateMachine`](src/main/java/org/apache/ratis/examples/register/RegisterStateMachine.java) stores independent string registers by key. Each key starts with value `""` and version `0`.
+
+| Request | Behavior |
+| --- | --- |
+| `Request.get(key)` | Return the current value/version without changing state. |
+| `Request.put(key, value)` | Replace the value and increment its version, including a write of the same value. |
+| `Request.cas(key, value, expectedVersion)` | Update only when the current version matches. Otherwise return the current value and version with `success: false`. |
+
+A compare-and-set (CAS) request can fail its version check even when the RPC succeeds. For example, after `A → B → A`, the value is back to `A` but its version has changed. A CAS using the original version will fail.
+
+Keys must be nonempty. Values may be empty. Both must contain well-formed Unicode. Expected versions must be nonnegative integers in the Java `long` range.
+
+Configure a `RaftServer` with your group, server ID and storage properties.
+
+```java
+RaftServerConfigKeys.Read.setOption(properties, RaftServerConfigKeys.Read.Option.LINEARIZABLE);
+RaftServer server = RaftServer.newBuilder()
+    .setServerId(serverId).setGroup(group).setProperties(properties)
+    .setStateMachine(new RegisterStateMachine()).build();
+server.start();
+```
+
+With a `RaftClient` connected to that group, use the nested `RegisterStateMachine.Request` and `RegisterStateMachine.Reply` types.
+
+```java
+Reply first = Reply.parse(client.io().send(Request.put("x", "A").toMessage()).getMessage());
+Reply updated = Reply.parse(client.io().send(Request.cas("x", "B", first.getVersion()).toMessage()).getMessage());
+Reply stale = Reply.parse(client.io().send(Request.cas("x", "C", first.getVersion()).toMessage()).getMessage());
+Reply read = Reply.parse(client.io().sendReadOnly(Request.get("x").toMessage()).getMessage());
+// For a new key, the first CAS succeeds and the second fails. The read returns "B" at version 2.
+```
+
+Send Get through the read-only client interface, and Put/CAS through the write interface. Enable `Read.Option.LINEARIZABLE` as above when linearizable reads are required. Close clients and servers when finished.
+
+JSON requests contain `function` and `key`, plus `value` for Put/CAS and `version` for CAS. Replies contain `value`, `version` and `success`. The state machine rejects malformed writes before appending them to the log and checks CAS versions when applying committed commands.
+
+Snapshots preserve all register values and versions using length-prefixed UTF-8 strings and atomic file publication. Normal Ratis message-size settings and available memory bound the application.
+
+Run the register and snapshot recovery tests from the repository root.
+
+```bash
+mvn -pl ratis-examples -am -Dtest=TestRegisterStateMachine,TestRegisterSnapshots test
+```
+
 ## Pre-Setup Vagrant Pseudo Cluster
 Note: This option is only available to Example 1 and 2
 One can see the interactions of a three server Ratis cluster with a load-generator running against it
