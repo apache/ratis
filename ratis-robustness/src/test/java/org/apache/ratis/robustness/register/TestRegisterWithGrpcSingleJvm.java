@@ -17,10 +17,12 @@
  */
 package org.apache.ratis.robustness.register;
 
-import org.apache.ratis.examples.register.RegisterCommand;
 import org.apache.ratis.examples.register.RegisterStateMachine;
-import org.apache.ratis.examples.register.RegisterStateMachine.Request;
-import org.apache.ratis.examples.register.RegisterStateMachine.Reply;
+import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto;
+import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto.RequestCase;
+import org.apache.ratis.protocol.Message;
+
 import org.apache.ratis.BaseTest;
 import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.client.RaftClient;
@@ -67,6 +69,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import static org.apache.ratis.examples.register.RegisterStateMachine.newCasRequest;
+import static org.apache.ratis.examples.register.RegisterStateMachine.newGetRequest;
+import static org.apache.ratis.examples.register.RegisterStateMachine.newPutRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -88,8 +93,8 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
   private static final FaultScenario[] CAMPAIGN_SCENARIOS = {
       FaultScenario.FOLLOWER_ISOLATION, FaultScenario.QUORUM_LOSS, FaultScenario.SNAPSHOT_RESTART
   };
-  private static final RegisterCommand[] WORKER_COMMANDS = {
-      RegisterCommand.GET, RegisterCommand.PUT, RegisterCommand.CAS
+  private static final RequestCase[] WORKER_COMMANDS = {
+      RequestCase.GET, RequestCase.PUT, RequestCase.CAS
   };
 
   private static final class Phase {
@@ -130,11 +135,12 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
     run(type, lease, Boolean.getBoolean("ratis.robustness.stress")? 8 : 1, true, round);
   }
 
-  private static CompletableFuture<Reply> send(ClientHistory<Request, Reply> history, int worker,
-      RaftClient client, Request request, RaftPeerId peer) {
+  private static CompletableFuture<RegisterReplyProto> send(
+      ClientHistory<RegisterRequestProto, RegisterReplyProto> history, int worker, RaftClient client,
+      RegisterRequestProto request, RaftPeerId peer) {
+    final Message message = Message.valueOf(request);
     return history.record(worker, client.getId().toString(), request, peer == null? "leader" : peer.toString(),
-        () -> request.getCommand() == RegisterCommand.GET? client.async().sendReadOnly(request.toMessage(), peer)
-            : client.async().send(request.toMessage()));
+        () -> request.hasGet()? client.async().sendReadOnly(message, peer) : client.async().send(message));
   }
 
   private static RaftClient client(MiniRaftCluster cluster) {
@@ -152,12 +158,12 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
     assertTrue(operations >= 10 && operations <= 300, "operations must be between 10 and 300");
     assertTrue(cycles >= (campaign? 3 : 1) && cycles <= 12, "campaign cycles must be between 3 and 12");
     assertTrue(operations >= cycles * 4, "Provide at least four operations per cycle");
-    final LinearizabilityTestRun<Request, Reply> run =
+    final LinearizabilityTestRun<RegisterRequestProto, RegisterReplyProto> run =
         LinearizabilityTestRun.create(RegisterHistoryAdapter.INSTANCE,
             "REGISTER-" + (campaign? "CAMPAIGN" : "CONCURRENT") + "-" + type + "-lease" + lease
                 + "-keys" + keyCount, seed);
     final Path report = run.getReportDirectory();
-    final ClientHistory<Request, Reply> history = run.getHistory();
+    final ClientHistory<RegisterRequestProto, RegisterReplyProto> history = run.getHistory();
     history.putMetadata("baseSeed", Long.toString(baseSeed));
     history.putMetadata("round", Integer.toString(round));
     history.putMetadata("readIndex", type.name());
@@ -197,27 +203,28 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
     });
   }
 
-  private void exerciseABA(MiniRaftCluster cluster, ClientHistory<Request, Reply> history) throws Exception {
+  private void exerciseABA(MiniRaftCluster cluster, ClientHistory<RegisterRequestProto, RegisterReplyProto> history)
+      throws Exception {
     try (RaftClient client = client(cluster)) {
-      final long first = send(history, 100, client, Request.put("key0", "A"), null)
+      final long first = send(history, 100, client, newPutRequest("key0", "A"), null)
           .get(10, TimeUnit.SECONDS).getVersion();
-      send(history, 100, client, Request.get("key0"), null).get(10, TimeUnit.SECONDS);
-      send(history, 100, client, Request.put("key0", "B"), null).get(10, TimeUnit.SECONDS);
-      send(history, 100, client, Request.put("key0", "A"), null).get(10, TimeUnit.SECONDS);
-      final Reply rejected = send(history, 100, client,
-          Request.cas("key0", "stale", first), null).get(10, TimeUnit.SECONDS);
-      assertFalse(rejected.isSuccess(), "ABA must invalidate the original version");
+      send(history, 100, client, newGetRequest("key0"), null).get(10, TimeUnit.SECONDS);
+      send(history, 100, client, newPutRequest("key0", "B"), null).get(10, TimeUnit.SECONDS);
+      send(history, 100, client, newPutRequest("key0", "A"), null).get(10, TimeUnit.SECONDS);
+      final RegisterReplyProto rejected = send(history, 100, client,
+          newCasRequest("key0", "stale", first), null).get(10, TimeUnit.SECONDS);
+      assertFalse(rejected.getSuccess(), "ABA must invalidate the original version");
       assertEquals("A", rejected.getValue());
       assertEquals(first + 2, rejected.getVersion());
-      assertTrue(send(history, 100, client, Request.cas("key0", "accepted", first + 2), null)
-          .get(10, TimeUnit.SECONDS).isSuccess());
+      assertTrue(send(history, 100, client, newCasRequest("key0", "accepted", first + 2), null)
+          .get(10, TimeUnit.SECONDS).getSuccess());
     }
   }
 
   /** State and steps for one concurrent register workload. */
   private final class TestRun {
     private final MiniRaftClusterWithGrpc cluster;
-    private final ClientHistory<Request, Reply> history;
+    private final ClientHistory<RegisterRequestProto, RegisterReplyProto> history;
     private final GrpcFaultInjection faults;
     private final int workerCount;
     private final int operations;
@@ -235,7 +242,7 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
     private final AtomicInteger rejectedCas = new AtomicInteger();
 
     private TestRun(MiniRaftClusterWithGrpc cluster,
-        ClientHistory<Request, Reply> history, GrpcFaultInjection faults,
+        ClientHistory<RegisterRequestProto, RegisterReplyProto> history, GrpcFaultInjection faults,
         int workerCount, int operations, int keyCount, int cycleCount, boolean campaign, long seed) {
       this.cluster = cluster;
       this.history = history;
@@ -284,7 +291,7 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
         history.putMetadata("workerSeed." + id, Long.toString(workerSeed));
         final Worker worker = new Worker(id, workerSeed);
         workers.add(worker);
-        send(history, id, worker.current, Request.get("key0"), null).get(10, TimeUnit.SECONDS);
+        send(history, id, worker.current, newGetRequest("key0"), null).get(10, TimeUnit.SECONDS);
         tasks.add(executor.submit(() -> {
           worker.execute();
           return null;
@@ -309,7 +316,7 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
     private void requireProgress(String value) throws Exception {
       JavaUtils.attempt(() -> {
         try (RaftClient recovery = client(cluster)) {
-          send(history, 101, recovery, Request.put("recovery", value), null)
+          send(history, 101, recovery, newPutRequest("recovery", value), null)
               .get(5, TimeUnit.SECONDS);
         }
       }, 20, HUNDRED_MILLIS, "write after recovery", LOG);
@@ -317,7 +324,7 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
         JavaUtils.attempt(() -> {
           try (RaftClient reader = client(cluster)) {
             for (int key = 0; key < keyCount; key++) {
-              send(history, 102, reader, Request.get("key" + key), peer).get(5, TimeUnit.SECONDS);
+              send(history, 102, reader, newGetRequest("key" + key), peer).get(5, TimeUnit.SECONDS);
             }
           }
         }, 20, HUNDRED_MILLIS, "read after recovery through " + peer, LOG);
@@ -350,11 +357,11 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
         try {
           final int phaseOperations = operations / cycles.size() + (cycle.index < operations % cycles.size()? 1 : 0);
           for (int n = 0; n < phaseOperations; n++) {
-            final Request input = newRequest(n, cycle.index);
-            final RegisterCommand command = input.getCommand();
-            final CompletableFuture<Reply> request = send(history, id, current, input,
-                command == RegisterCommand.GET? peers.get(random.nextInt(peers.size())) : null);
-            if (command != RegisterCommand.GET) {
+            final RegisterRequestProto input = newRequest(n, cycle.index);
+            final RequestCase command = input.getRequestCase();
+            final CompletableFuture<RegisterReplyProto> request = send(history, id, current, input,
+                command == RequestCase.GET? peers.get(random.nextInt(peers.size())) : null);
+            if (command != RequestCase.GET) {
               request.whenComplete((reply, failure) -> {
                 if (failure != null) {
                   phase.failedWrite.countDown();
@@ -365,12 +372,12 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
               phase.issued.countDown();
             }
             try {
-              final Reply reply = request.get(6, TimeUnit.SECONDS);
+              final RegisterReplyProto reply = request.get(6, TimeUnit.SECONDS);
               versions.put(input.getKey(), reply.getVersion());
-              if (command == RegisterCommand.GET) {
+              if (command == RequestCase.GET) {
                 successfulReads.incrementAndGet();
-              } else if (command == RegisterCommand.CAS) {
-                (reply.isSuccess()? acceptedCas : rejectedCas).incrementAndGet();
+              } else if (command == RequestCase.CAS) {
+                (reply.getSuccess()? acceptedCas : rejectedCas).incrementAndGet();
               }
             } catch (ExecutionException | TimeoutException e) {
               request.cancel(false);
@@ -385,22 +392,22 @@ public class TestRegisterWithGrpcSingleJvm extends BaseTest {
         }
       }
 
-      private Request newRequest(int n, int phaseIndex) {
+      private RegisterRequestProto newRequest(int n, int phaseIndex) {
         // Spread the first write across keys; the required CAS operations contend on key0.
         final int keyIndex = n == 0? (int)Math.floorMod(seed + id + phaseIndex, (long)keyCount)
             : n < 4? 0 : random.nextInt(keyCount);
         final String key = "key" + keyIndex;
         final String value = "worker" + id + "-cycle" + phaseIndex + "-op" + n;
         // Begin with put/get/CAS/stale CAS before random traffic to require each result kind.
-        final RegisterCommand command = n == 0? RegisterCommand.PUT : n == 1? RegisterCommand.GET
-            : n < 4? RegisterCommand.CAS : WORKER_COMMANDS[random.nextInt(WORKER_COMMANDS.length)];
+        final RequestCase command = n == 0? RequestCase.PUT : n == 1? RequestCase.GET
+            : n < 4? RequestCase.CAS : WORKER_COMMANDS[random.nextInt(WORKER_COMMANDS.length)];
         switch (command) {
         case GET:
-          return Request.get(key);
+          return newGetRequest(key);
         case PUT:
-          return Request.put(key, value);
+          return newPutRequest(key, value);
         case CAS:
-          return Request.cas(key, value, n == 3? 0 : versions.getOrDefault(key, 0L));
+          return newCasRequest(key, value, n == 3? 0 : versions.getOrDefault(key, 0L));
         default:
           throw new IllegalArgumentException("Unsupported register command: " + command);
         }

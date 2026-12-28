@@ -17,7 +17,8 @@
  */
 package org.apache.ratis.robustness.register;
 
-import org.apache.ratis.examples.register.RegisterStateMachine;
+import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto;
 import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientReply;
@@ -34,6 +35,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 
+import static org.apache.ratis.examples.register.RegisterStateMachine.newCasRequest;
+import static org.apache.ratis.examples.register.RegisterStateMachine.newGetRequest;
+import static org.apache.ratis.examples.register.RegisterStateMachine.newPutRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,7 +45,7 @@ public class TestRegisterHistoryAdapter {
   @TempDir
   private Path directory;
 
-  private static RaftClientReply reply(String value) {
+  private static RaftClientReply reply(RegisterReplyProto value) {
     return RaftClientReply.newBuilder().setClientId(ClientId.randomId()).setServerId(RaftPeerId.valueOf("s0"))
         .setGroupId(RaftGroupId.randomId()).setCallId(42).setSuccess().setMessage(Message.valueOf(value)).build();
   }
@@ -53,9 +57,9 @@ public class TestRegisterHistoryAdapter {
 
   @Test
   public void testRegisterAdapterProjectsTypedCommands() {
-    final RegisterStateMachine.Request[] requests = {
-        RegisterStateMachine.Request.get("x"), RegisterStateMachine.Request.put("x", "A"),
-        RegisterStateMachine.Request.cas("x", "B", 0)
+    final RegisterRequestProto[] requests = {
+        newGetRequest("x"), newPutRequest("x", "A"),
+        newCasRequest("x", "B", 0)
     };
     final String[] functions = {"get", "put", "cas"};
     final String[] inputs = {"{\"key\":\"x\"}", "{\"key\":\"x\",\"value\":\"A\"}",
@@ -66,15 +70,16 @@ public class TestRegisterHistoryAdapter {
     }
   }
 
-
   @Test
   public void testRegisterHistoryPreservesFullResponsesAndElapsedTimes() throws Exception {
-    final ClientHistory<RegisterStateMachine.Request, RegisterStateMachine.Reply> history =
+    final ClientHistory<RegisterRequestProto, RegisterReplyProto> history =
         new ClientHistory<>(RegisterHistoryAdapter.INSTANCE);
-    final RegisterStateMachine.Reply result = history.record(0, "client",
-        RegisterStateMachine.Request.cas("x", "B", 0), "s0",
-        () -> CompletableFuture.completedFuture(reply("{\"value\":\"A\",\"version\":1,\"success\":false}"))).join();
-    assertTrue(!result.isSuccess());
+    final RegisterReplyProto rejected = RegisterReplyProto.newBuilder()
+        .setValue("A").setVersion(1).setSuccess(false).build();
+    final RegisterReplyProto result = history.record(0, "client",
+        newCasRequest("x", "B", 0), "s0",
+        () -> CompletableFuture.completedFuture(reply(rejected))).join();
+    assertEquals(rejected, result);
     history.fault("heal", "s0");
     final String json = save(history);
     assertTrue(json.contains("\"model\":\"register\""), json);

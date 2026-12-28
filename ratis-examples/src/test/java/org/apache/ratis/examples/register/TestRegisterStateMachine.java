@@ -22,6 +22,8 @@ import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.client.RaftClient;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.grpc.MiniRaftClusterWithGrpc;
+import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
 import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
 import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
@@ -38,13 +40,13 @@ import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.statemachine.StateMachine;
 import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
-import org.apache.ratis.thirdparty.com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.ByteBuffer;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -52,7 +54,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
+import static org.apache.ratis.examples.register.RegisterStateMachine.newCasRequest;
+import static org.apache.ratis.examples.register.RegisterStateMachine.newGetRequest;
+import static org.apache.ratis.examples.register.RegisterStateMachine.newPutRequest;
+import static org.apache.ratis.examples.register.RegisterStateMachine.parseReply;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -63,6 +70,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class TestRegisterStateMachine extends BaseTest {
   private long index;
 
+  @Test
+  public void testProtobufGet() throws Exception {
+    final RegisterRequestProto request = RegisterRequestProto.newBuilder().setKey("x")
+        .setGet(RegisterRequestProto.Get.getDefaultInstance()).build();
+    final Message reply = new RegisterStateMachine().query(Message.valueOf(request)).join();
+    assertEquals(RegisterReplyProto.newBuilder().setValue("").setVersion(0).setSuccess(true).build(),
+        RegisterReplyProto.parseFrom(Message.toByteString(reply)));
+  }
+
   private TransactionContext start(RegisterStateMachine state, Message message) throws Exception {
     final RaftClientRequest request = RaftClientRequest.newBuilder().setClientId(ClientId.randomId())
         .setServerId(RaftPeerId.valueOf("s0")).setGroupId(RaftGroupId.randomId()).setCallId(1)
@@ -70,51 +86,42 @@ public class TestRegisterStateMachine extends BaseTest {
     return state.startTransaction(request);
   }
 
-  private RegisterStateMachine.Reply apply(RegisterStateMachine state, RegisterStateMachine.Request request) {
+  private RegisterReplyProto apply(RegisterStateMachine state, RegisterRequestProto request) {
     final LogEntryProto entry = LogEntryProto.newBuilder().setTerm(1).setIndex(++index)
         .setStateMachineLogEntry(StateMachineLogEntryProto.newBuilder()
-            .setLogData(request.toMessage().getContent())).build();
-    return RegisterStateMachine.Reply.parse(state.applyTransaction(TransactionContext.newBuilder()
+            .setLogData(request.toByteString())).build();
+    return parseReply(state.applyTransaction(TransactionContext.newBuilder()
         .setStateMachine(state).setServerRole(RaftPeerRole.FOLLOWER).setLogEntry(entry).build()).join());
   }
 
-  @ParameterizedTest
-  @EnumSource(RegisterCommand.class)
-  public void testRequestCodecRoundTrip(RegisterCommand command) {
-    final String json;
-    switch (command) {
-    case GET:
-      json = "{\"key\":\"x\",\"function\":\"get\"}";
-      break;
-    case PUT:
-      json = "{\"function\":\"put\",\"key\":\"x\",\"value\":\"\"}";
-      break;
-    case CAS:
-      json = "{\"key\":\"x\",\"value\":\"A\\n\\uD83D\\uDE80\",\"version\":9223372036854775807,\"function\":\"cas\"}";
-      break;
-    default:
-      throw new AssertionError(command);
-    }
-    final RegisterStateMachine.Request request = RegisterStateMachine.Request.parse(Message.valueOf(json));
-    assertEquals(command, request.getCommand());
-    assertEquals("x", request.getKey());
-    assertEquals(JsonParser.parseString(json), JsonParser.parseString(request.toMessage().getContent().toStringUtf8()));
-    final RegisterStateMachine.Request decoded = RegisterStateMachine.Request.parse(request.toMessage());
-    assertEquals(request.getCommand(), decoded.getCommand());
-    assertEquals(request.getKey(), decoded.getKey());
-    assertEquals(request.getValue(), decoded.getValue());
-    assertEquals(request.getVersion(), decoded.getVersion());
+  @Test
+  public void testCasWithZeroVersionAndEmptyValue() {
+    final RegisterStateMachine state = new RegisterStateMachine();
+    final RegisterReplyProto reply = apply(state, newCasRequest("x", "", 0));
+    assertTrue(reply.getSuccess());
+    assertEquals("", reply.getValue());
+    assertEquals(1, reply.getVersion());
   }
 
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  public void testReplyCodecRoundTrip(boolean success) {
-    final String json = "{\"success\":" + success + ",\"version\":0,\"value\":\"\"}";
-    final RegisterStateMachine.Reply reply = RegisterStateMachine.Reply.parse(Message.valueOf(json));
-    assertEquals(success, reply.isSuccess());
-    assertEquals(0, reply.getVersion());
-    assertEquals("", reply.getValue());
-    assertEquals(JsonParser.parseString(json), JsonParser.parseString(reply.toMessage().getContent().toStringUtf8()));
+  @Test
+  public void testByteBufferRequest() {
+    final Message message = new Message() {
+      @Override
+      public boolean isByteBufferSupported() {
+        return true;
+      }
+
+      @Override
+      public ByteBuffer asReadOnlyByteBuffer() {
+        return newGetRequest("x").toByteString().asReadOnlyByteBuffer();
+      }
+
+      @Override
+      public ByteString getContent() {
+        throw new UnsupportedOperationException();
+      }
+    };
+    assertTrue(parseReply(new RegisterStateMachine().query(message).join()).getSuccess());
   }
 
   @ParameterizedTest(name = "stale={0}")
@@ -138,24 +145,24 @@ public class TestRegisterStateMachine extends BaseTest {
       }
     };
     final ExecutorService executor = Executors.newFixedThreadPool(2);
-    final Future<RegisterStateMachine.Reply> applied = executor.submit(
-        () -> apply(state, RegisterStateMachine.Request.put("x", "A")));
+    final Future<RegisterReplyProto> applied = executor.submit(
+        () -> apply(state, newPutRequest("x", "A")));
     try {
       assertTrue(published.await(10, TimeUnit.SECONDS));
       final AtomicReference<Thread> reader = new AtomicReference<>();
       final Future<Message> read = executor.submit(() -> {
         reader.set(Thread.currentThread());
-        final Message request = RegisterStateMachine.Request.get("x").toMessage();
+        final Message request = Message.valueOf(newGetRequest("x"));
         return (stale? state.queryStale(request, 1) : state.query(request)).join();
       });
       RaftTestUtil.waitFor(() -> read.isDone() || reader.get() != null && reader.get().getState() == Thread.State.BLOCKED,
           10, 5000);
       assertFalse(read.isDone(), "Reads must wait until the register and applied index are updated together");
       resume.countDown();
-      final RegisterStateMachine.Reply reply = RegisterStateMachine.Reply.parse(read.get(10, TimeUnit.SECONDS));
+      final RegisterReplyProto reply = parseReply(read.get(10, TimeUnit.SECONDS));
       assertEquals("A", reply.getValue());
       assertEquals(1, reply.getVersion());
-      assertTrue(reply.isSuccess());
+      assertTrue(reply.getSuccess());
     } finally {
       resume.countDown();
       try {
@@ -170,19 +177,19 @@ public class TestRegisterStateMachine extends BaseTest {
   @Test
   public void testABARejectsStaleVersionAndReturnsObservedState() {
     final RegisterStateMachine state = new RegisterStateMachine();
-    assertEquals(1, apply(state, RegisterStateMachine.Request.put("x", "A")).getVersion());
-    apply(state, RegisterStateMachine.Request.put("x", "B"));
-    apply(state, RegisterStateMachine.Request.put("x", "A"));
-    final RegisterStateMachine.Reply rejected = apply(state, RegisterStateMachine.Request.cas("x", "C", 1));
-    assertFalse(rejected.isSuccess());
+    assertEquals(1, apply(state, newPutRequest("x", "A")).getVersion());
+    apply(state, newPutRequest("x", "B"));
+    apply(state, newPutRequest("x", "A"));
+    final RegisterReplyProto rejected = apply(state, newCasRequest("x", "C", 1));
+    assertFalse(rejected.getSuccess());
     assertEquals("A", rejected.getValue());
     assertEquals(3, rejected.getVersion());
-    final RegisterStateMachine.Reply accepted = apply(state, RegisterStateMachine.Request.cas("x", "C", 3));
-    assertTrue(accepted.isSuccess());
+    final RegisterReplyProto accepted = apply(state, newCasRequest("x", "C", 3));
+    assertTrue(accepted.getSuccess());
     assertEquals("C", accepted.getValue());
     assertEquals(4, accepted.getVersion());
-    final RegisterStateMachine.Reply other = RegisterStateMachine.Reply.parse(
-        state.query(RegisterStateMachine.Request.get("y").toMessage()).join());
+    final RegisterReplyProto other = parseReply(
+        state.query(Message.valueOf(newGetRequest("y"))).join());
     assertEquals("", other.getValue());
     assertEquals(0, other.getVersion());
   }
@@ -194,126 +201,103 @@ public class TestRegisterStateMachine extends BaseTest {
     final String value = existing? "A" : "";
     final long version = existing? 1 : 0;
     if (existing) {
-      apply(state, RegisterStateMachine.Request.put("x", value));
+      apply(state, newPutRequest("x", value));
     }
 
-    final RegisterStateMachine.Reply rejected = apply(state,
-        RegisterStateMachine.Request.cas("x", "rejected", version + 1));
-    assertFalse(rejected.isSuccess());
+    final RegisterReplyProto rejected = apply(state,
+        newCasRequest("x", "rejected", version + 1));
+    assertFalse(rejected.getSuccess());
     assertEquals(value, rejected.getValue());
     assertEquals(version, rejected.getVersion());
 
-    final RegisterStateMachine.Reply read = RegisterStateMachine.Reply.parse(
-        state.query(RegisterStateMachine.Request.get("x").toMessage()).join());
-    assertTrue(read.isSuccess());
+    final RegisterReplyProto read = parseReply(
+        state.query(Message.valueOf(newGetRequest("x"))).join());
+    assertTrue(read.getSuccess());
     assertEquals(value, read.getValue());
     assertEquals(version, read.getVersion());
 
-    final RegisterStateMachine.Reply accepted = apply(state,
-        RegisterStateMachine.Request.cas("x", "accepted", version));
-    assertTrue(accepted.isSuccess());
+    final RegisterReplyProto accepted = apply(state,
+        newCasRequest("x", "accepted", version));
+    assertTrue(accepted.getSuccess());
     assertEquals("accepted", accepted.getValue());
     assertEquals(version + 1, accepted.getVersion());
-    assertFalse(rejected.isSuccess());
+    assertFalse(rejected.getSuccess());
     assertEquals(value, rejected.getValue());
     assertEquals(version, rejected.getVersion());
   }
 
   @Test
-  public void testMalformedSuccessfulPayloadIsRejected() {
-    for (String payload : new String[]{"{}", "{\"value\":\"A\",\"version\":1}",
-        "{\"value\":\"A\",\"value\":\"B\",\"version\":1,\"success\":true}",
-        "{'value':'A','version':1,'success':true}",
-        "{\"value\":\"\\ud800\",\"version\":1,\"success\":true}",
-        "{\"value\":\"A\",\"version\":0.5,\"success\":true}",
-        "{\"value\":\"A\",\"version\":\"1\",\"success\":true}",
-        "{\"value\":\"A\",\"version\":9223372036854775808,\"success\":true}",
-        "{\"value\":\"A\",\"version\":1,\"success\":null}",
-        "{\"value\":\"A\",\"version\":1,\"success\":true,\"extra\":0}",
-        "{\"value\":\"A\",\"version\":1,\"success\":true} true",
-        "{\"value\":\"A\",\"version\":1,\"success\":\"true\"}",
-        "{\"value\":\"A\",\"version\":-1,\"success\":true}"}) {
-      assertThrows(IllegalArgumentException.class, () -> RegisterStateMachine.Reply.parse(Message.valueOf(payload)));
-    }
-    final ByteString invalidUtf8 = ByteString.copyFromUtf8("{\"value\":\"")
-        .concat(ByteString.copyFrom(new byte[]{(byte)0x80}))
-        .concat(ByteString.copyFromUtf8("\",\"version\":1,\"success\":true}"));
-    assertThrows(IllegalArgumentException.class, () -> RegisterStateMachine.Reply.parse(Message.valueOf(invalidUtf8)));
+  public void testMalformedReplyIsRejected() {
+    final RegisterReplyProto.Builder reply = RegisterReplyProto.newBuilder().setValue("").setVersion(0);
+    assertThrows(IllegalArgumentException.class, () -> parseReply(Message.valueOf(reply.build())));
+    assertThrows(IllegalArgumentException.class, () -> parseReply(Message.valueOf(reply.setSuccess(true)
+        .setVersion(-1).build())));
+    assertThrows(IllegalArgumentException.class, () -> parseReply(Message.valueOf("invalid")));
+  }
+
+  static Stream<RegisterRequestProto> invalidWrites() {
+    final RegisterRequestProto.Builder request = RegisterRequestProto.newBuilder().setKey("x");
+    return Stream.of(request.build(), newGetRequest("x"),
+        newPutRequest("x", "A").toBuilder().clearKey().build(),
+        request.setPut(RegisterRequestProto.Put.getDefaultInstance()).build(),
+        request.setCas(RegisterRequestProto.Cas.newBuilder().setValue("A")).build(),
+        request.setCas(RegisterRequestProto.Cas.newBuilder().setVersion(0)).build(),
+        request.setCas(RegisterRequestProto.Cas.newBuilder().setValue("A").setVersion(-1)).build());
+  }
+
+  @ParameterizedTest
+  @MethodSource("invalidWrites")
+  public void testMalformedWritesAreRejectedBeforeAppend(RegisterRequestProto request) throws Exception {
+    assertNotNull(start(new RegisterStateMachine(), Message.valueOf(request)).getException());
   }
 
   @Test
-  public void testMalformedWritesAreRejectedBeforeAppend() throws Exception {
-    final RegisterStateMachine state = new RegisterStateMachine();
-    for (String payload : new String[]{"null", "[]", "{}", "not JSON",
-        "{\"function\":\"delete\",\"key\":\"x\",\"value\":\"A\"}",
-        "{\"function\":\"PUT\",\"key\":\"x\",\"value\":\"A\"}",
-        "{\"function\":\"get\",\"function\":\"put\",\"key\":\"x\",\"value\":\"A\"}",
-        "{\"function\":\"put\",\"key\":\"first\",\"key\":\"x\",\"value\":\"A\"}",
-        "{\"function\":\"cas\",\"key\":\"x\",\"value\":\"A\",\"version\":0,\"version\":1}",
-        "{'function':'put','key':'x','value':'A'}",
-        "{\"function\":\"put\",\"key\":\"x\",\"value\":\"A\"} {}",
-        "{\"function\":\"put\",\"key\":\"x\"}",
-        "{\"function\":\"put\",\"key\":\"\",\"value\":\"A\"}",
-        "{\"function\":\"put\",\"key\":1,\"value\":\"A\"}",
-        "{\"function\":\"put\",\"key\":\"x\",\"value\":1}",
-        "{\"function\":\"put\",\"key\":\"x\",\"value\":null}",
-        "{\"function\":\"put\",\"key\":\"x\",\"value\":\"A\",\"extra\":true}",
-        "{\"function\":\"get\",\"key\":\"x\"}",
-        "{\"function\":\"cas\",\"key\":\"x\",\"value\":\"A\"}",
-        "{\"function\":\"cas\",\"key\":\"x\",\"value\":\"A\",\"version\":-1}",
-        "{\"function\":\"cas\",\"key\":\"x\",\"value\":\"A\",\"version\":0.5}",
-        "{\"function\":\"cas\",\"key\":\"x\",\"value\":\"A\",\"version\":\"0\"}",
-        "{\"function\":\"cas\",\"key\":\"x\",\"value\":\"A\",\"version\":9223372036854775808}"}) {
-      assertNotNull(start(state, Message.valueOf(payload)).getException(), payload);
-    }
-    final ByteString invalidUtf8 = ByteString.copyFromUtf8("{\"function\":\"put\",\"key\":\"x\",\"value\":\"")
-        .concat(ByteString.copyFrom(new byte[]{(byte)0x80})).concat(ByteString.copyFromUtf8("\"}"));
-    assertNotNull(start(state, Message.valueOf(invalidUtf8)).getException());
-    assertEquals(0, RegisterStateMachine.Reply.parse(
-        state.query(RegisterStateMachine.Request.get("x").toMessage()).join()).getVersion());
+  public void testInvalidUtf8IsRejected() throws Exception {
+    // Replace the last byte of the string value with an invalid UTF-8 continuation byte.
+    final byte[] bytes = newPutRequest("x", "A").toByteArray();
+    bytes[bytes.length - 1] = (byte)0x80;
+    assertNotNull(start(new RegisterStateMachine(), Message.valueOf(ByteString.copyFrom(bytes))).getException());
   }
 
   @Test
   public void testValidWritesAreAdmittedWithoutEvaluatingCas() throws Exception {
     final RegisterStateMachine state = new RegisterStateMachine();
-    for (RegisterStateMachine.Request request : new RegisterStateMachine.Request[]{
-        RegisterStateMachine.Request.put("x", "A"), RegisterStateMachine.Request.cas("x", "B", 0),
-        RegisterStateMachine.Request.cas("x", "B", Long.MAX_VALUE)}) {
-      assertNull(start(state, request.toMessage()).getException());
+    for (RegisterRequestProto request : new RegisterRequestProto[]{
+        newPutRequest("x", "A"), newCasRequest("x", "B", 0),
+        newCasRequest("x", "B", Long.MAX_VALUE)}) {
+      assertNull(start(state, Message.valueOf(request)).getException());
     }
   }
 
   @Test
   public void testMalformedQueriesCompleteExceptionally() {
     final RegisterStateMachine state = new RegisterStateMachine();
-    for (String payload : new String[]{"{}", "null", "{\"function\":\"get\",\"key\":1}",
-        "{\"function\":\"get\",\"key\":\"x\",\"value\":null}",
-        "{\"function\":\"get\",\"key\":\"x\",\"extra\":true}",
-        RegisterStateMachine.Request.put("x", "A").toMessage().getContent().toStringUtf8()}) {
-      assertThrows(CompletionException.class, () -> state.query(Message.valueOf(payload)).join(), payload);
+    for (Message message : new Message[]{Message.EMPTY, Message.valueOf("invalid"),
+        Message.valueOf(newGetRequest("x").toBuilder().clearKey().build()), Message.valueOf(newPutRequest("x", "A"))}) {
+      assertThrows(CompletionException.class, () -> state.query(message).join());
     }
   }
 
   @Test
   public void testRequestFactoriesRejectInvalidArguments() {
-    assertThrows(IllegalArgumentException.class, () -> RegisterStateMachine.Request.get(""));
-    assertThrows(IllegalArgumentException.class, () -> RegisterStateMachine.Request.put("", "A"));
-    assertThrows(IllegalArgumentException.class, () -> RegisterStateMachine.Request.cas("", "A", 0));
-    assertThrows(IllegalArgumentException.class, () -> RegisterStateMachine.Request.cas("x", "A", -1));
-    assertThrows(NullPointerException.class, () -> RegisterStateMachine.Request.get(null));
-    assertThrows(NullPointerException.class, () -> RegisterStateMachine.Request.put(null, "A"));
-    assertThrows(NullPointerException.class, () -> RegisterStateMachine.Request.cas(null, "A", 0));
-    assertThrows(NullPointerException.class, () -> RegisterStateMachine.Request.put("x", null));
-    assertThrows(NullPointerException.class, () -> RegisterStateMachine.Request.cas("x", null, 0));
+    assertThrows(IllegalArgumentException.class, () -> newGetRequest(""));
+    assertThrows(IllegalArgumentException.class, () -> newPutRequest("", "A"));
+    assertThrows(IllegalArgumentException.class, () -> newCasRequest("", "A", 0));
+    assertThrows(IllegalArgumentException.class, () -> newCasRequest("x", "A", -1));
+    assertThrows(NullPointerException.class, () -> newGetRequest(null));
+    assertThrows(NullPointerException.class, () -> newPutRequest(null, "A"));
+    assertThrows(NullPointerException.class, () -> newCasRequest(null, "A", 0));
+    assertThrows(NullPointerException.class, () -> newPutRequest("x", null));
+    assertThrows(NullPointerException.class, () -> newCasRequest("x", null, 0));
   }
 
   @Test
   public void testRequestsRejectUnpairedSurrogates() {
     final String high = String.valueOf((char)0xd800);
     final String low = String.valueOf((char)0xdc00);
-    assertThrows(IllegalArgumentException.class, () -> RegisterStateMachine.Request.get(high));
-    assertThrows(IllegalArgumentException.class, () -> RegisterStateMachine.Request.put("x", low));
-    assertThrows(IllegalArgumentException.class, () -> RegisterStateMachine.Request.cas(low, "A", 0));
+    assertThrows(IllegalArgumentException.class, () -> newGetRequest(high));
+    assertThrows(IllegalArgumentException.class, () -> newPutRequest("x", low));
+    assertThrows(IllegalArgumentException.class, () -> newCasRequest(low, "A", 0));
   }
 
   @Test
@@ -326,19 +310,21 @@ public class TestRegisterStateMachine extends BaseTest {
       cluster.start();
       final RaftPeerId leader = RaftTestUtil.waitForLeader(cluster).getId();
       try (RaftClient client = cluster.createClient(leader)) {
-        final RegisterStateMachine.Reply first = RegisterStateMachine.Reply.parse(
-            client.io().send(RegisterStateMachine.Request.put("x", "A").toMessage()).getMessage());
+        final RegisterReplyProto first = parseReply(
+            client.io().send(Message.valueOf(newPutRequest("x", "A"))).getMessage());
         assertEquals(1, first.getVersion());
-        for (String payload : new String[]{"{}", "{\"function\":\"put\",\"key\":\"x\",\"value\":1}",
-            "{\"function\":\"cas\",\"key\":\"x\",\"value\":\"B\",\"version\":0.5}"}) {
-          assertThrows(StateMachineException.class, () -> client.io().send(Message.valueOf(payload)));
+        final RegisterRequestProto missingVersion = RegisterRequestProto.newBuilder().setKey("x")
+            .setCas(RegisterRequestProto.Cas.newBuilder().setValue("B")).build();
+        for (Message message : new Message[]{Message.valueOf("invalid"), Message.valueOf(newGetRequest("x")),
+            Message.valueOf(missingVersion)}) {
+          assertThrows(StateMachineException.class, () -> client.io().send(message));
         }
-        final RegisterStateMachine.Reply next = RegisterStateMachine.Reply.parse(
-            client.io().send(RegisterStateMachine.Request.cas("x", "B", first.getVersion()).toMessage()).getMessage());
-        assertTrue(next.isSuccess());
+        final RegisterReplyProto next = parseReply(
+            client.io().send(Message.valueOf(newCasRequest("x", "B", first.getVersion()))).getMessage());
+        assertTrue(next.getSuccess());
         assertEquals(2, next.getVersion());
-        final RegisterStateMachine.Reply read = RegisterStateMachine.Reply.parse(
-            client.io().sendReadOnly(RegisterStateMachine.Request.get("x").toMessage()).getMessage());
+        final RegisterReplyProto read = parseReply(
+            client.io().sendReadOnly(Message.valueOf(newGetRequest("x"))).getMessage());
         assertEquals("B", read.getValue());
         assertEquals(next.getVersion(), read.getVersion());
       }

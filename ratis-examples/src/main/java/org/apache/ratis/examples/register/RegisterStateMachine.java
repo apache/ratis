@@ -18,6 +18,8 @@
 package org.apache.ratis.examples.register;
 
 import org.apache.ratis.io.MD5Hash;
+import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.RaftGroupId;
@@ -29,6 +31,8 @@ import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.statemachine.impl.BaseStateMachine;
 import org.apache.ratis.statemachine.impl.SimpleStateMachineStorage;
 import org.apache.ratis.statemachine.impl.SingleFileSnapshotInfo;
+import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
+import org.apache.ratis.thirdparty.com.google.protobuf.InvalidProtocolBufferException;
 import org.apache.ratis.util.AtomicFileOutputStream;
 import org.apache.ratis.util.JavaUtils;
 import org.apache.ratis.util.MD5FileUtil;
@@ -49,97 +53,42 @@ import java.util.concurrent.CompletableFuture;
 
 /** Independent string registers with atomic per-key version checks and durable snapshots. */
 public class RegisterStateMachine extends BaseStateMachine {
-  public static final class Request {
-    private final RegisterCommand command;
-    private final String key;
-    private final String value;
-    private final Long version;
-
-    private Request(RegisterCommand command, String key, String value, Long version) {
-      this.command = command;
-      this.key = validateString(key, "key");
-      this.value = value;
-      this.version = version;
-      if (key.isEmpty()) {
-        throw new IllegalArgumentException("Register key must not be empty");
-      }
-    }
-
-    public static Request get(String key) {
-      return new Request(RegisterCommand.GET, key, null, null);
-    }
-
-    public static Request put(String key, String value) {
-      return new Request(RegisterCommand.PUT, key, validateString(value, "value"), null);
-    }
-
-    public static Request cas(String key, String value, long version) {
-      if (version < 0) {
-        throw new IllegalArgumentException("Register version must be nonnegative");
-      }
-      return new Request(RegisterCommand.CAS, key, validateString(value, "value"), version);
-    }
-
-    public RegisterCommand getCommand() {
-      return command;
-    }
-
-    public String getKey() {
-      return key;
-    }
-
-    /** @return the value to write, or null for Get. */
-    public String getValue() {
-      return value;
-    }
-
-    /** @return the expected version for CAS, or null for Get and Put. */
-    public Long getVersion() {
-      return version;
-    }
-
-    public Message toMessage() {
-      return RegisterCodec.toMessage(this);
-    }
-
-    static Request parse(Message message) {
-      return RegisterCodec.parseRequest(message);
-    }
+  public static RegisterRequestProto newGetRequest(String key) {
+    return newRequest(key).setGet(RegisterRequestProto.Get.getDefaultInstance()).build();
   }
 
-  public static final class Reply {
-    private final String value;
-    private final long version;
-    private final boolean success;
+  public static RegisterRequestProto newPutRequest(String key, String value) {
+    final RegisterRequestProto.Put.Builder put = RegisterRequestProto.Put.newBuilder()
+        .setValue(validateString(value, "value"));
+    return newRequest(key).setPut(put).build();
+  }
 
-    Reply(String value, long version, boolean success) {
-      this.value = validateString(value, "value");
-      if (version < 0) {
-        throw new IllegalArgumentException("Register version must be nonnegative");
-      }
-      this.version = version;
-      this.success = success;
+  public static RegisterRequestProto newCasRequest(String key, String value, long version) {
+    if (version < 0) {
+      throw new IllegalArgumentException("Register version must be nonnegative");
     }
+    return newRequest(key).setCas(RegisterRequestProto.Cas.newBuilder()
+        .setValue(validateString(value, "value")).setVersion(version)).build();
+  }
 
-    public String getValue() {
-      return value;
+  private static RegisterRequestProto.Builder newRequest(String key) {
+    if (key.isEmpty()) {
+      throw new IllegalArgumentException("Register key must not be empty");
     }
+    return RegisterRequestProto.newBuilder().setKey(validateString(key, "key"));
+  }
 
-    public long getVersion() {
-      return version;
+  public static RegisterReplyProto parseReply(Message message) {
+    final RegisterReplyProto reply;
+    try {
+      reply = RegisterReplyProto.parseFrom(Message.toByteString(message));
+    } catch (InvalidProtocolBufferException e) {
+      throw new IllegalArgumentException("Malformed register reply", e);
     }
-
-    public boolean isSuccess() {
-      return success;
+    if (!reply.hasValue() || !reply.hasVersion() || reply.getVersion() < 0 || !reply.hasSuccess()) {
+      throw new IllegalArgumentException("Invalid register reply");
     }
-
-    public Message toMessage() {
-      return RegisterCodec.toMessage(this);
-    }
-
-    public static Reply parse(Message message) {
-      return RegisterCodec.parseReply(message);
-    }
+    return reply;
   }
 
   /** Immutable state stored for each register key. */
@@ -152,6 +101,11 @@ public class RegisterStateMachine extends BaseStateMachine {
     private RegisterState(String value, long version) {
       this.value = value;
       this.version = version;
+    }
+
+    Message toReply(boolean success) {
+      return Message.valueOf(RegisterReplyProto.newBuilder()
+          .setValue(value).setVersion(version).setSuccess(success).build());
     }
   }
 
@@ -203,13 +157,44 @@ public class RegisterStateMachine extends BaseStateMachine {
     return storage;
   }
 
+  private static RegisterRequestProto parseRequest(ByteString data) {
+    final RegisterRequestProto request;
+    try {
+      request = RegisterRequestProto.parseFrom(data);
+    } catch (InvalidProtocolBufferException e) {
+      throw new IllegalArgumentException("Malformed register request", e);
+    }
+    if (request.getKey().isEmpty()) {
+      throw new IllegalArgumentException("Register key must not be empty");
+    }
+    return request;
+  }
+
+  private static RegisterRequestProto parseWrite(ByteString data) {
+    final RegisterRequestProto request = parseRequest(data);
+    switch (request.getRequestCase()) {
+    case PUT:
+      if (!request.getPut().hasValue()) {
+        throw new IllegalArgumentException("Put requires a value");
+      }
+      break;
+    case CAS:
+      final RegisterRequestProto.Cas cas = request.getCas();
+      if (!cas.hasValue() || !cas.hasVersion() || cas.getVersion() < 0) {
+        throw new IllegalArgumentException("CAS requires a value and a nonnegative version");
+      }
+      break;
+    default:
+      throw new IllegalArgumentException("Expected Put or CAS");
+    }
+    return request;
+  }
+
   @Override
   public TransactionContext startTransaction(RaftClientRequest request) throws IOException {
     final TransactionContext transaction = super.startTransaction(request);
     try {
-      if (Request.parse(request.getMessage()).command == RegisterCommand.GET) {
-        throw new IllegalArgumentException("Get must use query");
-      }
+      parseWrite(Message.toByteString(request.getMessage()));
     } catch (RuntimeException e) {
       transaction.setException(e);
     }
@@ -218,31 +203,27 @@ public class RegisterStateMachine extends BaseStateMachine {
 
   @Override
   public synchronized CompletableFuture<Message> applyTransaction(TransactionContext transaction) {
-    final Request request = Request.parse(
-        Message.valueOf(transaction.getLogEntry().getStateMachineLogEntry().getLogData()));
-    if (request.command == RegisterCommand.GET) {
-      throw new IllegalArgumentException("Get must use query");
-    }
-    final RegisterState current = registers.getOrDefault(request.key, RegisterState.INITIAL_STATE);
-    final boolean success = request.command == RegisterCommand.PUT || request.version == current.version;
-    final RegisterState result = success? new RegisterState(request.value, Math.addExact(current.version, 1)) : current;
+    final RegisterRequestProto request = parseWrite(transaction.getLogEntry().getStateMachineLogEntry().getLogData());
+    final RegisterState current = registers.getOrDefault(request.getKey(), RegisterState.INITIAL_STATE);
+    final boolean success = request.hasPut() || request.getCas().getVersion() == current.version;
+    final String value = request.hasPut()? request.getPut().getValue() : request.getCas().getValue();
+    final RegisterState result = success? new RegisterState(value, Math.addExact(current.version, 1)) : current;
     updateLastAppliedTermIndex(TermIndex.valueOf(transaction.getLogEntry()));
     if (success) {
-      registers.put(request.key, result);
+      registers.put(request.getKey(), result);
     }
-    final Reply reply = new Reply(result.value, result.version, success);
-    return CompletableFuture.completedFuture(reply.toMessage());
+    return CompletableFuture.completedFuture(result.toReply(success));
   }
 
   @Override
   public synchronized CompletableFuture<Message> query(Message message) {
     try {
-      final Request request = Request.parse(message);
-      if (request.command != RegisterCommand.GET) {
+      final RegisterRequestProto request = parseRequest(Message.toByteString(message));
+      if (!request.hasGet()) {
         throw new IllegalArgumentException("Only Get can use query");
       }
-      final RegisterState current = registers.getOrDefault(request.key, RegisterState.INITIAL_STATE);
-      return CompletableFuture.completedFuture(new Reply(current.value, current.version, true).toMessage());
+      final RegisterState current = registers.getOrDefault(request.getKey(), RegisterState.INITIAL_STATE);
+      return CompletableFuture.completedFuture(current.toReply(true));
     } catch (RuntimeException e) {
       return JavaUtils.completeExceptionally(e);
     }

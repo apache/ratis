@@ -17,8 +17,9 @@
  */
 package org.apache.ratis.robustness.register;
 
-import org.apache.ratis.examples.register.RegisterCommand;
 import org.apache.ratis.examples.register.RegisterStateMachine;
+import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.robustness.HistoryAdapter;
 import org.apache.ratis.thirdparty.com.google.gson.JsonElement;
@@ -26,7 +27,7 @@ import org.apache.ratis.thirdparty.com.google.gson.JsonObject;
 
 /** History payloads for independent versioned registers. */
 public final class RegisterHistoryAdapter
-    implements HistoryAdapter<RegisterStateMachine.Request, RegisterStateMachine.Reply> {
+    implements HistoryAdapter<RegisterRequestProto, RegisterReplyProto> {
   public static final RegisterHistoryAdapter INSTANCE = new RegisterHistoryAdapter();
 
   private RegisterHistoryAdapter() {
@@ -46,34 +47,43 @@ public final class RegisterHistoryAdapter
   }
 
   @Override
-  public String getFunction(RegisterStateMachine.Request request) {
-    return request.getCommand().getName();
+  public String getFunction(RegisterRequestProto request) {
+    switch (request.getRequestCase()) {
+    case GET:
+      return "get";
+    case PUT:
+      return "put";
+    case CAS:
+      return "cas";
+    default:
+      throw new IllegalArgumentException("Missing register command");
+    }
   }
 
   @Override
-  public JsonElement encodeInput(RegisterStateMachine.Request request) {
+  public JsonElement encodeInput(RegisterRequestProto request) {
     final JsonObject input = new JsonObject();
     input.addProperty("key", request.getKey());
-    if (request.getCommand() != RegisterCommand.GET) {
-      input.addProperty("value", request.getValue());
-    }
-    if (request.getCommand() == RegisterCommand.CAS) {
-      input.addProperty("version", request.getVersion());
+    if (request.hasPut()) {
+      input.addProperty("value", request.getPut().getValue());
+    } else if (request.hasCas()) {
+      input.addProperty("value", request.getCas().getValue());
+      input.addProperty("version", request.getCas().getVersion());
     }
     return input;
   }
 
   @Override
-  public RegisterStateMachine.Reply decodeReply(Message message) {
-    return RegisterStateMachine.Reply.parse(message);
+  public RegisterReplyProto decodeReply(Message message) {
+    return RegisterStateMachine.parseReply(message);
   }
 
   @Override
-  public JsonElement encodeOutput(RegisterStateMachine.Reply reply) {
+  public JsonElement encodeOutput(RegisterReplyProto reply) {
     final JsonObject output = new JsonObject();
     output.addProperty("value", reply.getValue());
     output.addProperty("version", reply.getVersion());
-    output.addProperty("success", reply.isSuccess());
+    output.addProperty("success", reply.getSuccess());
     return output;
   }
 }

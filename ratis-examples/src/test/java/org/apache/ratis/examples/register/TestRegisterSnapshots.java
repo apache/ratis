@@ -17,9 +17,12 @@
  */
 package org.apache.ratis.examples.register;
 
+import org.apache.ratis.proto.ExamplesProtos.RegisterReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.RegisterRequestProto;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
 import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
 import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
+import org.apache.ratis.protocol.Message;
 import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.server.storage.RaftStorage;
 import org.apache.ratis.server.storage.RaftStorageTestUtils;
@@ -39,6 +42,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.apache.ratis.examples.register.RegisterStateMachine.newCasRequest;
+import static org.apache.ratis.examples.register.RegisterStateMachine.newGetRequest;
+import static org.apache.ratis.examples.register.RegisterStateMachine.newPutRequest;
+import static org.apache.ratis.examples.register.RegisterStateMachine.parseReply;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,22 +63,22 @@ public class TestRegisterSnapshots {
     return state;
   }
 
-  private RegisterStateMachine.Reply apply(RegisterStateMachine state, RegisterStateMachine.Request request) {
+  private RegisterReplyProto apply(RegisterStateMachine state, RegisterRequestProto request) {
     final LogEntryProto entry = LogEntryProto.newBuilder().setTerm(1).setIndex(++index)
         .setStateMachineLogEntry(StateMachineLogEntryProto.newBuilder()
-            .setLogData(request.toMessage().getContent())).build();
-    return RegisterStateMachine.Reply.parse(state.applyTransaction(TransactionContext.newBuilder()
+            .setLogData(request.toByteString())).build();
+    return parseReply(state.applyTransaction(TransactionContext.newBuilder()
         .setStateMachine(state).setServerRole(RaftPeerRole.FOLLOWER).setLogEntry(entry).build()).join());
   }
 
-  private static void assertReply(RegisterStateMachine.Reply reply, String value, long version, boolean success) {
-    assertEquals(success, reply.isSuccess());
+  private static void assertReply(RegisterReplyProto reply, String value, long version, boolean success) {
+    assertEquals(success, reply.getSuccess());
     assertEquals(value, reply.getValue());
     assertEquals(version, reply.getVersion());
   }
 
   private static void assertRegister(RegisterStateMachine state, String key, String value, long version) {
-    assertReply(RegisterStateMachine.Reply.parse(state.query(RegisterStateMachine.Request.get(key).toMessage()).join()),
+    assertReply(parseReply(state.query(Message.valueOf(newGetRequest(key))).join()),
         value, version, true);
   }
 
@@ -108,15 +115,15 @@ public class TestRegisterSnapshots {
          }) {
       state.getStateMachineStorage().init(storage);
       state.reinitialize();
-      apply(state, RegisterStateMachine.Request.put("x", "A"));
+      apply(state, newPutRequest("x", "A"));
       final ExecutorService executor = Executors.newFixedThreadPool(2);
       final Future<Long> snapshot = executor.submit(state::takeSnapshot);
       try {
         assertTrue(captured.await(10, TimeUnit.SECONDS));
         final Future<?> traffic = executor.submit(() -> {
           assertRegister(state, "x", "A", 1);
-          assertReply(apply(state, RegisterStateMachine.Request.cas("x", "B", 1)), "B", 2, true);
-          apply(state, RegisterStateMachine.Request.put("new", "C"));
+          assertReply(apply(state, newCasRequest("x", "B", 1)), "B", 2, true);
+          apply(state, newPutRequest("new", "C"));
           assertRegister(state, "x", "B", 2);
         });
         traffic.get(5, TimeUnit.SECONDS);
@@ -147,9 +154,9 @@ public class TestRegisterSnapshots {
     try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
          RegisterStateMachine state = initialize(storage)) {
       for (int i = 0; i < count; i++) {
-        assertReply(apply(state, RegisterStateMachine.Request.put("key-" + i, "value-" + i)), "value-" + i, 1, true);
+        assertReply(apply(state, newPutRequest("key-" + i, "value-" + i)), "value-" + i, 1, true);
       }
-      assertReply(apply(state, RegisterStateMachine.Request.put("key-10000", "updated")), "updated", 2, true);
+      assertReply(apply(state, newPutRequest("key-10000", "updated")), "updated", 2, true);
       assertEquals(index, state.takeSnapshot());
     }
 
@@ -173,8 +180,8 @@ public class TestRegisterSnapshots {
     final String value = longKey? "value-\u0000\u00e9\u6f22\uD83D\uDE80" : text.toString();
     try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
          RegisterStateMachine state = initialize(storage)) {
-      assertReply(apply(state, RegisterStateMachine.Request.put(key, "first")), "first", 1, true);
-      assertReply(apply(state, RegisterStateMachine.Request.cas(key, value, 1)), value, 2, true);
+      assertReply(apply(state, newPutRequest(key, "first")), "first", 1, true);
+      assertReply(apply(state, newCasRequest(key, value, 1)), value, 2, true);
       assertRegister(state, key, value, 2);
       assertEquals(index, state.takeSnapshot());
     }
@@ -183,7 +190,7 @@ public class TestRegisterSnapshots {
          RegisterStateMachine recovered = initialize(storage)) {
       assertEquals(TermIndex.valueOf(1, index), recovered.getLastAppliedTermIndex());
       assertRegister(recovered, key, value, 2);
-      assertReply(apply(recovered, RegisterStateMachine.Request.cas(key, "stale", 1)), value, 2, false);
+      assertReply(apply(recovered, newCasRequest(key, "stale", 1)), value, 2, false);
       assertRegister(recovered, key, value, 2);
     }
   }
@@ -192,16 +199,16 @@ public class TestRegisterSnapshots {
   public void testVersionsAndStaleCasSurviveReinitializationAndRestart() throws Exception {
     try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
          RegisterStateMachine state = initialize(storage)) {
-      assertReply(apply(state, RegisterStateMachine.Request.put("x", "A")), "A", 1, true);
-      assertReply(apply(state, RegisterStateMachine.Request.put("x", "B")), "B", 2, true);
-      assertReply(apply(state, RegisterStateMachine.Request.put("x", "A")), "A", 3, true);
-      assertReply(apply(state, RegisterStateMachine.Request.put("empty", "")), "", 1, true);
-      assertReply(apply(state, RegisterStateMachine.Request.cas("x", "stale", 1)), "A", 3, false);
+      assertReply(apply(state, newPutRequest("x", "A")), "A", 1, true);
+      assertReply(apply(state, newPutRequest("x", "B")), "B", 2, true);
+      assertReply(apply(state, newPutRequest("x", "A")), "A", 3, true);
+      assertReply(apply(state, newPutRequest("empty", "")), "", 1, true);
+      assertReply(apply(state, newCasRequest("x", "stale", 1)), "A", 3, false);
       final TermIndex snapshot = TermIndex.valueOf(1, index);
       assertEquals(index, state.takeSnapshot());
 
-      apply(state, RegisterStateMachine.Request.put("x", "unsnapshotted"));
-      apply(state, RegisterStateMachine.Request.put("transient", "discarded"));
+      apply(state, newPutRequest("x", "unsnapshotted"));
+      apply(state, newPutRequest("transient", "discarded"));
       state.pause();
       assertEquals(LifeCycle.State.PAUSED, state.getLifeCycleState());
       state.reinitialize();
@@ -211,8 +218,8 @@ public class TestRegisterSnapshots {
       assertRegister(state, "x", "A", 3);
       assertRegister(state, "empty", "", 1);
       assertRegister(state, "transient", "", 0);
-      assertReply(apply(state, RegisterStateMachine.Request.cas("x", "stale", 1)), "A", 3, false);
-      assertReply(apply(state, RegisterStateMachine.Request.cas("x", "C", 3)), "C", 4, true);
+      assertReply(apply(state, newCasRequest("x", "stale", 1)), "A", 3, false);
+      assertReply(apply(state, newCasRequest("x", "C", 3)), "C", 4, true);
       assertEquals(index, state.takeSnapshot());
     }
 
@@ -222,8 +229,8 @@ public class TestRegisterSnapshots {
       assertEquals(LifeCycle.State.RUNNING, recovered.getLifeCycleState());
       assertRegister(recovered, "x", "C", 4);
       assertRegister(recovered, "empty", "", 1);
-      assertReply(apply(recovered, RegisterStateMachine.Request.cas("x", "stale", 3)), "C", 4, false);
-      assertReply(apply(recovered, RegisterStateMachine.Request.cas("x", "D", 4)), "D", 5, true);
+      assertReply(apply(recovered, newCasRequest("x", "stale", 3)), "C", 4, false);
+      assertReply(apply(recovered, newCasRequest("x", "D", 4)), "D", 5, true);
       assertRegister(recovered, "x", "D", 5);
     }
   }
