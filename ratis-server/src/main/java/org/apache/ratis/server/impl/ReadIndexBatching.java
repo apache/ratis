@@ -35,8 +35,6 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 
 /**
@@ -118,8 +116,8 @@ class ReadIndexBatching {
   private int inFlightRpcCount;
   /** Guarded by {@code this}; held from scheduling a drain until that drain finishes sending. */
   private boolean drainScheduled;
-  /** Guarded by {@code this}. */
-  private boolean closed;
+  /** Set under the lock; dispatch and completion also check it outside the lock. */
+  private volatile boolean closed;
 
   ReadIndexBatching(Executor dispatchExecutor, Executor completionExecutor, int elementLimit, int maxInFlight,
       BiFunction<ClientId, ReadRequestTypeProto, CompletableFuture<ReadIndexReplyProto>> readIndexAsyncImpl) {
@@ -170,7 +168,6 @@ class ReadIndexBatching {
       queued = pending;
       pending = new ArrayDeque<>();
       running = new ArrayList<>(activeBatches);
-      running.forEach(Batch::cancel);
       activeBatches.clear();
       inFlightRpcCount = 0;
       admitted = 0;
@@ -219,7 +216,7 @@ class ReadIndexBatching {
     }
 
     try {
-      batch.send(readIndexAsyncImpl, (reply, throwable) -> scheduleCompletion(batch, reply, throwable));
+      batch.send();
     } finally {
       synchronized (this) {
         drainScheduled = false;
@@ -272,12 +269,7 @@ class ReadIndexBatching {
     }
   }
 
-  private static class Batch {
-    private enum State {
-      PENDING, SENDING, COMPLETED
-    }
-
-    private final AtomicReference<State> state = new AtomicReference<>(State.PENDING);
+  private class Batch {
     /** Membership is immutable after detaching the submitting queue. */
     private final Queue<Pending> pending;
 
@@ -285,10 +277,9 @@ class ReadIndexBatching {
       this.pending = pending;
     }
 
-    void send(BiFunction<ClientId, ReadRequestTypeProto, CompletableFuture<ReadIndexReplyProto>> readIndexAsyncImpl,
-        BiConsumer<ReadIndexReplyProto, Throwable> completion) {
-      // Claim dispatch atomically against cancellation; claimed sends may finish during close.
-      if (!state.compareAndSet(State.PENDING, State.SENDING)) {
+    void send() {
+      // Only the drain that detached this batch sends it. A send past this check may race with close.
+      if (closed) {
         return;
       }
 
@@ -299,17 +290,18 @@ class ReadIndexBatching {
         final Pending first = pending.element();
         replyFuture = readIndexAsyncImpl.apply(first.clientId, first.readRequestType);
       } catch (Throwable t) {
-        completion.accept(null, t);
+        scheduleCompletion(this, null, t);
         return;
       }
 
-      replyFuture.whenComplete(completion);
+      replyFuture.whenComplete((reply, failure) -> scheduleCompletion(this, reply, failure));
     }
 
     private void complete(ReadIndexReplyProto reply, Throwable throwable) {
       for (Pending next : pending) {
-        if (state.get() == State.COMPLETED) {
-          break;
+        // A previous member's callback may have closed the batcher. Close settles the remaining reads.
+        if (closed) {
+          return;
         }
         if (throwable == null) {
           next.future.complete(reply);
@@ -317,15 +309,9 @@ class ReadIndexBatching {
           next.future.completeExceptionally(throwable);
         }
       }
-      state.compareAndSet(State.SENDING, State.COMPLETED);
-    }
-
-    private void cancel() {
-      state.set(State.COMPLETED);
     }
 
     private void completeExceptionally(Throwable throwable) {
-      cancel();
       pending.forEach(p -> p.future.completeExceptionally(throwable));
     }
   }
