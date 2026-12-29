@@ -137,6 +137,29 @@ public class TestReadIndex {
   }
 
   @Test
+  public void testFollowerReadBeforeSnapshotReload() throws Exception {
+    final RaftProperties properties = new RaftProperties();
+    RaftServerConfigKeys.Read.ReadIndex.setType(properties, Type.REPLIED_INDEX);
+    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE, properties);
+    fixture.reads.getAppliedIndexConsumer().accept(9);
+    fixture.reply.complete(fixture.successReply(9));
+    synchronized (fixture.server) {
+      fixture.handler.updateLeaderCommit(9);
+    }
+
+    // The notification exposed snapshot 10 and installation finished, but the updater has not run yet.
+    when(fixture.server.getState().getSubmittedApplyIndex()).thenReturn(9L);
+    when(fixture.server.getState().getLatestInstalledSnapshotIndex()).thenReturn(10L);
+    final Message query = Message.valueOf("query");
+    final Message answer = Message.valueOf("snapshot");
+    when(fixture.stateMachine.query(query)).thenReturn(CompletableFuture.completedFuture(answer));
+    final CompletableFuture<Message> read = fixture.handler.readOnlyAsync(fixture.clientId,
+        fixture.readType, query, Runnable::run);
+    Assertions.assertInstanceOf(ReadException.class, Assertions.assertThrows(CompletionException.class,
+        read::join).getCause());
+  }
+
+  @Test
   public void testFollowerReadRequiresCurrentLeaderCommit() throws Exception {
     final RaftProperties properties = new RaftProperties();
     RaftServerConfigKeys.Read.ReadIndex.setType(properties, Type.REPLIED_INDEX);

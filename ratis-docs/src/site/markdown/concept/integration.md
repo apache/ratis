@@ -69,8 +69,8 @@ metadata because it can exceed the leader's ReadIndex. Applying entries after th
 requires a leader to establish commitment.
 
 With `REPLIED_INDEX`, a snapshot can advance a follower beyond the commit index advertised by the
-leader. If the follower is still ahead when a query completes, it returns `ReadException`. The blocking
-client may retry the same peer. To retry on another peer, select it explicitly.
+leader. If installation is in progress or the follower is still ahead when a query completes, it returns
+`ReadException`. The blocking client may retry the same peer. To retry on another peer, select it explicitly.
 
 For embedded `REPLIED_INDEX` reads, use `readOnlyAsync()`. The experimental `readIndexAsync()` only
 establishes a barrier and cannot account for state observed by a subsequent application-owned query.

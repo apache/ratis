@@ -181,9 +181,14 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
     });
   }
 
+  private enum QueryCompletion {
+    DURING_NOTIFICATION, DURING_RELOAD, AFTER_RELOAD
+  }
+
   @ParameterizedTest
-  @CsvSource({"true, true", "true, false", "false, true", "false, false"})
-  public void testSnapshotInstalledDuringQuery(boolean installSnapshotEnabled, boolean completeDuringReload)
+  @CsvSource({"true, DURING_RELOAD", "true, AFTER_RELOAD",
+      "false, DURING_NOTIFICATION", "false, DURING_RELOAD", "false, AFTER_RELOAD"})
+  public void testSnapshotInstalledDuringQuery(boolean installSnapshotEnabled, QueryCompletion completion)
       throws Exception {
     configure(Type.REPLIED_INDEX, installSnapshotEnabled);
     RaftServerConfigKeys.Log.Appender.setSnapshotChunkSizeMax(properties, SizeInBytes.valueOf(64));
@@ -207,7 +212,7 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
           assertFalse(read.isDone());
           assertFalse(write.isDone());
           assertTrue(snapshotIndex > first.getRaftLog().getLastCommittedIndex());
-          if (completeDuringReload) {
+          if (completion == QueryCompletion.DURING_RELOAD) {
             firstState.reloadGate = new CompletableFuture<>();
           }
           final LogAppender appender = leader.getRole().getLeaderState().orElseThrow(AssertionError::new)
@@ -218,6 +223,7 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
               assertEquals(InstallSnapshotResult.SUCCESS, first.installSnapshot(request).getResult());
             }
           } else {
+            firstState.completeDuringNotification = completion == QueryCompletion.DURING_NOTIFICATION;
             final InstallSnapshotRequestProto request = appender.newInstallSnapshotNotificationRequest(
                 TermIndex.valueOf(snapshot.getTermIndex().getTerm(), snapshotIndex + 1));
             JavaUtils.attempt(() -> assertEquals(InstallSnapshotResult.SNAPSHOT_INSTALLED,
@@ -226,16 +232,17 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
           }
           firstState.snapshotRestored.get(10, TimeUnit.SECONDS);
           assertEquals(1, firstState.getContent().length);
-          if (completeDuringReload) {
+          if (completion == QueryCompletion.DURING_RELOAD) {
             assertTrue(first.getState().getLastAppliedIndex() < snapshotIndex);
           } else {
             JavaUtils.attempt(() -> assertEquals(snapshotIndex, first.getState().getLastAppliedIndex()),
                 100, HUNDRED_MILLIS, "follower completed snapshot reload", LOG);
           }
           assertEquals(snapshotIndex, firstState.getLatestSnapshot().getIndex());
-          assertFalse(read.isDone(), "The original query must still be waiting after snapshot installation");
-
-          firstState.queryGate.complete(null);
+          if (completion != QueryCompletion.DURING_NOTIFICATION) {
+            assertFalse(read.isDone(), "The original query must still be waiting after snapshot installation");
+            firstState.queryGate.complete(null);
+          }
           final ExecutionException failure = assertThrows(ExecutionException.class,
               () -> read.get(5, TimeUnit.SECONDS));
           assertInstanceOf(ReadException.class, failure.getCause());
@@ -292,6 +299,7 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
     private final CompletableFuture<Void> queryEntered = new CompletableFuture<>();
     private final CompletableFuture<Void> queryGate = new CompletableFuture<>();
     private final CompletableFuture<Void> snapshotRestored = new CompletableFuture<>();
+    private volatile boolean completeDuringNotification;
     private volatile CompletableFuture<Void> reloadGate = CompletableFuture.completedFuture(null);
 
     // SimpleStateMachine4Testing writes directly to the snapshot file. Hide its preallocated size until close.
@@ -334,6 +342,11 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
           Files.copy(source.getFile().getPath(), path, StandardCopyOption.REPLACE_EXISTING);
           final FileInfo file = new FileInfo(path, MD5FileUtil.computeAndSaveMd5ForFile(path.toFile()));
           getStateMachineStorage().updateLatestSnapshot(new SingleFileSnapshotInfo(file, source.getTermIndex()));
+          if (completeDuringNotification) {
+            // An application may expose the restored state before completing the notification future.
+            super.reinitialize();
+            queryGate.complete(null);
+          }
           return source.getTermIndex();
         } catch (IOException e) {
           throw new CompletionException(e);

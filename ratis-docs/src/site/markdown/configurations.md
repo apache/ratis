@@ -255,7 +255,8 @@ In both modes, the server rejects a stale read if it has not committed `minIndex
     * At each batch interval, the leader advances ReadIndex to cover completed application and all writes in the batch, even when the batch is empty.
     * A successful linearizable leader query also advances ReadIndex to cover the leader's submitted apply index before returning its result.
     * Batching can reduce how long follower reads wait for application. It delays write replies by up to one batch interval.
-    * A follower returns `ReadException` if its submitted apply index after the query exceeds the commit index advertised by the leader.
+    * A follower returns `ReadException` if a query completes during snapshot installation.
+      It also rejects the result if the submitted apply index or installed snapshot index exceeds the commit index advertised by the leader.
 
 See [Linearizable reads](concept/integration.md#linearizable-reads) for recovery and retry behavior.
 

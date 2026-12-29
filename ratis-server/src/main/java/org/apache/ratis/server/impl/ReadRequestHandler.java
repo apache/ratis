@@ -105,13 +105,20 @@ class ReadRequestHandler {
       leader.onReadCompleted();
       return;
     }
-    // Installing a snapshot can advance the follower's local commit index beyond the leader's effective commit index.
-    // Check the index advertised by the leader so a later read on another follower cannot return older state.
+    // notifyInstallSnapshotFromLeader may expose the snapshot while a query is in flight.
+    final ReadException installing = getReadExceptionIfInstallingSnapshot("to complete read");
+    if (installing != null) {
+      throw new CompletionException(installing);
+    }
+    // Installation can advance the follower's commit index beyond the leader's advertised commit index.
+    // Check the installed snapshot index since the updater may not have started reloading it yet.
     final long submitted = state.getSubmittedApplyIndex();
+    final long installed = state.getLatestInstalledSnapshotIndex();
     final long advertised = leaderCommit;
-    if (submitted > advertised) {
-      throw new CompletionException(new ReadException(getMemberId() + ": submitted apply index " + submitted
-          + " exceeds the leader's advertised commit index " + advertised));
+    if (Math.max(submitted, installed) > advertised) {
+      throw new CompletionException(new ReadException(getMemberId() + ": follower is ahead of the leader's advertised"
+          + " commit index " + advertised + " (submitted apply index " + submitted
+          + ", installed snapshot index " + installed + ")"));
     }
   }
 
