@@ -66,7 +66,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
     RaftTestUtil.waitForLeader(cluster);
     final RaftPeerId leaderId = cluster.getLeaderAndSendFirstMessage(false).getId();
     // The setup write can reply before the leader updates its last applied index.
-    final long startIndex = cluster.getLeader().getRaftLog().getNextIndex();
+    final long nextLogIndex = cluster.getLeader().getRaftLog().getNextIndex();
 
     try (final RaftClient client = cluster.createClient(leaderId)) {
       final RaftClientRpc rpc = client.getClientRpc();
@@ -80,7 +80,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
         assertReply(rpc.sendRequest(r), client, callId);
       }
 
-      assertServer(cluster, client.getId(), callId, startIndex);
+      assertServer(cluster, client.getId(), callId, nextLogIndex);
     }
   }
 
@@ -135,7 +135,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
       RaftClientRequest r = cluster.newRaftClientRequest(client.getId(), leaderId,
               callId, new SimpleMessage("message"));
       assertReply(rpc.sendRequest(r), client, callId);
-      final long startIndex = cluster.getLeader().getRaftLog().getNextIndex();
+      final long nextLogIndex = cluster.getLeader().getRaftLog().getNextIndex();
 
       // trigger the reconfiguration, make sure the original leader is kicked out
       final PeerChanges change = cluster.removePeers(2, true, Collections.emptyList());
@@ -164,7 +164,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
       }
 
       // check the new leader and make sure the retry did not get committed
-      Assertions.assertEquals(0, count(cluster.getLeader().getRaftLog(), startIndex));
+      Assertions.assertEquals(0, count(cluster.getLeader().getRaftLog(), nextLogIndex));
     }
   }
 
