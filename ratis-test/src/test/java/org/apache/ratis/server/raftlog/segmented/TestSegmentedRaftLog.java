@@ -76,8 +76,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.event.Level;
@@ -898,8 +898,10 @@ public class TestSegmentedRaftLog extends BaseTest {
   }
 
   @ParameterizedTest
-  @ValueSource(longs = {0, 3})
-  public void testSnapshotPreservesQueuedWrite(long snapshotIndex) throws Exception {
+  @CsvSource({"0, false", "0, true", "3, false", "3, true"})
+  public void testSnapshotPreservesQueuedWrite(long snapshotIndex, boolean asyncFlush) throws Exception {
+    RaftServerConfigKeys.Log.setAsyncFlushEnabled(properties, asyncFlush);
+    RaftServerConfigKeys.Log.StateMachineData.setSync(properties, true);
     final CountDownLatch flushing = new CountDownLatch(1);
     final CompletableFuture<Void> release = new CompletableFuture<>();
     final StateMachine sm = new BaseStateMachine() {
@@ -917,16 +919,75 @@ public class TestSegmentedRaftLog extends BaseTest {
         final CompletableFuture<Long> first = log.appendEntry(prepareLogEntry(1, 0, null, false));
         assertTrue(flushing.await(5, TimeUnit.SECONDS));
         final CompletableFuture<Long> queued = log.appendEntry(prepareLogEntry(1, 1, null, false));
-        final CompletableFuture<Void> callback = queued.thenAccept(index -> assertEquals(1L, index));
         final CompletableFuture<Long> installed = log.onSnapshotInstalled(snapshotIndex);
         assertFalse(installed.isDone());
         release.complete(null);
-        CompletableFuture.allOf(first, callback, installed).get(5, TimeUnit.SECONDS);
+        assertEquals(0L, first.get(5, TimeUnit.SECONDS));
+        assertEquals(1L, queued.get(5, TimeUnit.SECONDS));
+        installed.get(5, TimeUnit.SECONDS);
       } finally {
         release.complete(null);
       }
       final long next = Math.max(1, snapshotIndex) + 1;
       assertEquals(next, log.appendEntry(prepareLogEntry(1, next, null, false)).get(5, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test
+  public void testSnapshotCompletesCoveredAsyncWrites() throws Exception {
+    RaftServerConfigKeys.Log.setAsyncFlushEnabled(properties, true);
+    RaftServerConfigKeys.Log.StateMachineData.setSync(properties, false);
+    RaftServerConfigKeys.Log.setForceSyncNum(properties, 1);
+    final CompletableFuture<Void> flush0 = new CompletableFuture<>();
+    final CompletableFuture<Void> flush1 = new CompletableFuture<>();
+    final StateMachine sm = new BaseStateMachine() {
+      @Override
+      public CompletableFuture<Void> flush(long index) {
+        return index == 0 ? flush0 : flush1;
+      }
+    };
+    try (SegmentedRaftLog log = SegmentedRaftLog.newBuilder()
+        .setMemberId(MEMBER_ID).setStorage(storage).setProperties(properties).setStateMachine(sm).build()) {
+      log.open(RaftLog.INVALID_LOG_INDEX, null);
+      try {
+        final CompletableFuture<Long> first = log.appendEntry(prepareLogEntry(1, 0, null, false));
+        final CompletableFuture<Long> second = log.appendEntry(prepareLogEntry(1, 1, null, false));
+
+        // Keep the segment open so only the snapshot can complete the first write.
+        log.onSnapshotInstalled(0).get(5, TimeUnit.SECONDS);
+        assertEquals(0L, first.get(5, TimeUnit.SECONDS));
+        assertFalse(second.isDone());
+        assertEquals(0L, log.getFlushIndex());
+
+        flush1.complete(null);
+        assertEquals(1L, second.get(5, TimeUnit.SECONDS));
+        // The late callback for the covered entry must not move the flush index back.
+        flush0.complete(null);
+        assertEquals(1L, log.getFlushIndex());
+      } finally {
+        flush0.complete(null);
+        flush1.complete(null);
+      }
+    }
+  }
+
+  @Test
+  public void testPurgeFailureDoesNotPreventAppend() throws Exception {
+    RaftServerConfigKeys.Log.setPurgeGap(properties, 1);
+    RaftServerConfigKeys.Log.setPurgePreservationLogNum(properties, 0);
+    try (SegmentedRaftLog log = SegmentedRaftLog.newBuilder()
+        .setMemberId(MEMBER_ID).setStorage(storage).setProperties(properties)
+        .setStateMachine(new BaseStateMachine()).build()) {
+      log.open(RaftLog.INVALID_LOG_INDEX, null);
+      log.appendEntry(prepareLogEntry(1, 0, null, false)).get(5, TimeUnit.SECONDS);
+      log.appendEntry(prepareLogEntry(2, 1, null, false)).get(5, TimeUnit.SECONDS);
+
+      // The term change closed the first segment. Remove its file so that the worker's delete fails.
+      FileUtils.deleteFile(LogSegmentStartEnd.valueOf(0L, 0L).getFile(storage));
+      final CompletableFuture<Long> purge = log.purge(0);
+      final ExecutionException ex = assertThrows(ExecutionException.class, () -> purge.get(5, TimeUnit.SECONDS));
+      Assertions.assertInstanceOf(IOException.class, ex.getCause());
+      assertEquals(2L, log.appendEntry(prepareLogEntry(2, 2, null, false)).get(5, TimeUnit.SECONDS));
     }
   }
 

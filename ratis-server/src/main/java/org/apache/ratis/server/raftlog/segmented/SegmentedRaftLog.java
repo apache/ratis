@@ -526,8 +526,9 @@ public final class SegmentedRaftLog extends RaftLogBase {
         cacheEviction.signal();
       }
     }
-    return purgeImpl(lastSnapshotIndex).thenCombine(install.getFuture(), (purged, installed) -> purged)
-        .whenComplete((purged, e) -> updatePurgeIndex(purged));
+    final CompletableFuture<Long> purged = purgeImpl(lastSnapshotIndex)
+        .whenComplete((index, e) -> updatePurgeIndex(index));
+    return purged.thenCombine(install.getFuture(), (index, installed) -> index);
   }
 
   @Override

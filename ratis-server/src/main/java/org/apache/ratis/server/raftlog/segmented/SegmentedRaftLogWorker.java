@@ -116,7 +116,7 @@ class SegmentedRaftLogWorker {
     }
   }
 
-  static class WriteLogTasks {
+  private final class WriteLogTasks {
     private final Queue<WriteLog> q = new LinkedList<>();
     private volatile long index;
 
@@ -137,6 +137,17 @@ class SegmentedRaftLogWorker {
     /** Set the index without completing any futures, e.g. when the flush index is reset. */
     synchronized void setIndex(long i) {
       index = i;
+    }
+
+    /** Keep async flush completions and snapshot installation from interleaving these updates. */
+    synchronized boolean advanceFlushIndex(long i, Consumer<Object> log) {
+      if (!flushIndex.updateToMax(i, log)) {
+        return false;
+      }
+      // Only entries beyond the new index may still be waiting for a flush.
+      pendingFlushNum = Math.toIntExact(lastWrittenIndex - i);
+      updateIndex(i);
+      return true;
     }
 
     synchronized void updateIndex(long i) {
@@ -335,7 +346,8 @@ class SegmentedRaftLogWorker {
             }
           } catch (IOException e) {
             task.failed(e);
-            if (logIOException == null) {
+            // A failure to delete obsolete segments must not prevent subsequent appends.
+            if (logIOException == null && !(task instanceof PurgeLog)) {
               logIOException = new RaftLogIOException("Log already failed"
                   + " at index " + task.getEndIndex()
                   + " for task " + task, e);
@@ -417,7 +429,9 @@ class SegmentedRaftLogWorker {
         .whenComplete((v, e) -> {
           logSyncTimerContext.stop();
           if (e == null) {
-            updateFlushedIndexIncreasingly(scheduledFlushIndex);
+            if (writeTasks.advanceFlushIndex(scheduledFlushIndex, traceIndexChange)) {
+              postUpdateFlushedIndex();
+            }
           } else {
             LOG.error("{} Failed asyncFlush", this, e);
             server.close();
@@ -432,17 +446,17 @@ class SegmentedRaftLogWorker {
   }
 
   private void updateFlushedIndexIncreasingly() {
-    updateFlushedIndexIncreasingly(lastWrittenIndex);
-  }
-
-  private void updateFlushedIndexIncreasingly(long index) {
-    flushIndex.updateIncreasingly(index, traceIndexChange);
-    postUpdateFlushedIndex(Math.toIntExact(lastWrittenIndex - index));
-    writeTasks.updateIndex(index);
+    flushIndex.updateIncreasingly(lastWrittenIndex, traceIndexChange);
+    postUpdateFlushedIndex(0);
+    writeTasks.updateIndex(lastWrittenIndex);
   }
 
   private void postUpdateFlushedIndex(int count) {
     pendingFlushNum = count;
+    postUpdateFlushedIndex();
+  }
+
+  private void postUpdateFlushedIndex() {
     Optional.ofNullable(submitUpdateCommitEvent).ifPresent(Runnable::run);
   }
 
@@ -497,11 +511,8 @@ class SegmentedRaftLogWorker {
 
     @Override
     void execute() {
-      // Entries beyond the snapshot are still in the log.
-      if (snapshotIndex > lastWrittenIndex) {
-        setLastWrittenIndex(snapshotIndex, "installSnapshot");
-        pendingFlushNum = 0;
-      }
+      lastWrittenIndex = Math.max(lastWrittenIndex, snapshotIndex);
+      writeTasks.advanceFlushIndex(snapshotIndex, infoIndexChange);
       safeCacheEvictIndex.updateToMax(snapshotIndex, infoIndexChange);
     }
 
