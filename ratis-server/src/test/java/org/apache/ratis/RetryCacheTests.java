@@ -65,12 +65,12 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
   void runTestBasicRetry(CLUSTER cluster) throws Exception {
     RaftTestUtil.waitForLeader(cluster);
     final RaftPeerId leaderId = cluster.getLeaderAndSendFirstMessage(false).getId();
-    // The setup write can reply before the leader updates its last applied index.
-    final long nextLogIndex = cluster.getLeader().getRaftLog().getNextIndex();
 
     try (final RaftClient client = cluster.createClient(leaderId)) {
       final RaftClientRpc rpc = client.getClientRpc();
       final long callId = 999;
+      // The setup write can reply before the leader updates its last applied index.
+      final long nextStartIndex = cluster.getLeader().getRaftLog().getNextIndex();
       RaftClientRequest r = cluster.newRaftClientRequest(client.getId(), leaderId,
               callId, new SimpleMessage("message"));
       assertReply(rpc.sendRequest(r), client, callId);
@@ -80,7 +80,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
         assertReply(rpc.sendRequest(r), client, callId);
       }
 
-      assertServer(cluster, client.getId(), callId, nextLogIndex);
+      assertServer(cluster, client.getId(), callId, nextStartIndex);
     }
   }
 
@@ -135,7 +135,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
       RaftClientRequest r = cluster.newRaftClientRequest(client.getId(), leaderId,
               callId, new SimpleMessage("message"));
       assertReply(rpc.sendRequest(r), client, callId);
-      final long nextLogIndex = cluster.getLeader().getRaftLog().getNextIndex();
+      final long nextStartIndex = cluster.getLeader().getRaftLog().getNextIndex();
 
       // trigger the reconfiguration, make sure the original leader is kicked out
       final PeerChanges change = cluster.removePeers(2, true, Collections.emptyList());
@@ -164,7 +164,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
       }
 
       // check the new leader and make sure the retry did not get committed
-      Assertions.assertEquals(0, count(cluster.getLeader().getRaftLog(), nextLogIndex));
+      Assertions.assertEquals(0, count(cluster.getLeader().getRaftLog(), nextStartIndex));
     }
   }
 
