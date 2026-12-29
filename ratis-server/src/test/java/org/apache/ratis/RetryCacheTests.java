@@ -65,7 +65,8 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
   void runTestBasicRetry(CLUSTER cluster) throws Exception {
     RaftTestUtil.waitForLeader(cluster);
     final RaftPeerId leaderId = cluster.getLeaderAndSendFirstMessage(false).getId();
-    final long oldLastApplied = cluster.getLeader().getInfo().getLastAppliedIndex();
+    // The setup write can reply before the leader updates its last applied index.
+    final long startIndex = cluster.getLeader().getRaftLog().getNextIndex();
 
     try (final RaftClient client = cluster.createClient(leaderId)) {
       final RaftClientRpc rpc = client.getClientRpc();
@@ -79,7 +80,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
         assertReply(rpc.sendRequest(r), client, callId);
       }
 
-      assertServer(cluster, client.getId(), callId, oldLastApplied);
+      assertServer(cluster, client.getId(), callId, startIndex);
     }
   }
 
@@ -89,7 +90,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
     Assertions.assertTrue(reply.isSuccess());
   }
 
-  public void assertServer(MiniRaftCluster cluster, ClientId clientId, long callId, long oldLastApplied)
+  public void assertServer(MiniRaftCluster cluster, ClientId clientId, long callId, long startIndex)
       throws Exception {
     final long leaderApplied = cluster.getLeader().getInfo().getLastAppliedIndex();
     // make sure retry cache has the entry
@@ -101,7 +102,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
       Assertions.assertEquals(2, server.getRetryCache().getStatistics().size());
       Assertions.assertNotNull(RetryCacheTestUtil.get(server, clientId, callId));
       // make sure there is only one log entry committed
-      Assertions.assertEquals(1, count(server.getRaftLog(), oldLastApplied + 1));
+      Assertions.assertEquals(1, count(server.getRaftLog(), startIndex));
     }
   }
 
@@ -134,7 +135,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
       RaftClientRequest r = cluster.newRaftClientRequest(client.getId(), leaderId,
               callId, new SimpleMessage("message"));
       assertReply(rpc.sendRequest(r), client, callId);
-      final long oldLastApplied = cluster.getLeader().getInfo().getLastAppliedIndex();
+      final long startIndex = cluster.getLeader().getRaftLog().getNextIndex();
 
       // trigger the reconfiguration, make sure the original leader is kicked out
       final PeerChanges change = cluster.removePeers(2, true, Collections.emptyList());
@@ -163,7 +164,7 @@ public abstract class RetryCacheTests<CLUSTER extends MiniRaftCluster>
       }
 
       // check the new leader and make sure the retry did not get committed
-      Assertions.assertEquals(0, count(cluster.getLeader().getRaftLog(), oldLastApplied + 1));
+      Assertions.assertEquals(0, count(cluster.getLeader().getRaftLog(), startIndex));
     }
   }
 
