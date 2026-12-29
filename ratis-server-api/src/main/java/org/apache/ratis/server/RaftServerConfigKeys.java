@@ -272,6 +272,20 @@ public interface RaftServerConfigKeys {
       setBoolean(properties::setBoolean, LEADER_HEARTBEAT_CHECK_ENABLED_KEY, enabled);
     }
 
+    interface StaleRead {
+      String PREFIX = Read.PREFIX + ".stale-read";
+
+      String WAIT_FOR_APPLY_ENABLED_KEY = PREFIX + ".wait-for-apply.enabled";
+      boolean WAIT_FOR_APPLY_ENABLED_DEFAULT = false;
+      static boolean waitForApplyEnabled(RaftProperties properties) {
+        return getBoolean(properties::getBoolean, WAIT_FOR_APPLY_ENABLED_KEY,
+            WAIT_FOR_APPLY_ENABLED_DEFAULT, getDefaultLog());
+      }
+      static void setWaitForApplyEnabled(RaftProperties properties, boolean enabled) {
+        setBoolean(properties::setBoolean, WAIT_FOR_APPLY_ENABLED_KEY, enabled);
+      }
+    }
+
     interface ReadAfterWriteConsistent {
       String PREFIX = Read.PREFIX + ".read-after-write-consistent";
 
@@ -296,7 +310,10 @@ public interface RaftServerConfigKeys {
         /** ReadIndex returns leader's commitIndex (see Raft Paper section 6.4). */
         COMMIT_INDEX,
 
-        /** ReadIndex returns leader's appliedIndex to reduce the ReadIndex latency. */
+        /**
+         * ReadIndex returns leader's appliedIndex, i.e. the index of the last log entry submitted to the state machine,
+         * to reduce the ReadIndex latency.
+         */
         APPLIED_INDEX,
 
         /** ReadIndex returns leader's repliedIndex, the index of the last replied request. */
@@ -719,6 +736,17 @@ public interface RaftServerConfigKeys {
       }
       static void setInstallSnapshotEnabled(RaftProperties properties, boolean shouldInstallSnapshot) {
         setBoolean(properties::setBoolean, INSTALL_SNAPSHOT_ENABLED_KEY, shouldInstallSnapshot);
+      }
+
+      /** Temporary rolling-upgrade setting for InstallSnapshot call IDs. */
+      String INSTALL_SNAPSHOT_CALL_ID_ENABLED_KEY = PREFIX + ".install.snapshot.call-id.enabled";
+      boolean INSTALL_SNAPSHOT_CALL_ID_ENABLED_DEFAULT = false;
+      static boolean installSnapshotCallIdEnabled(RaftProperties properties) {
+        return getBoolean(properties::getBoolean,
+            INSTALL_SNAPSHOT_CALL_ID_ENABLED_KEY, INSTALL_SNAPSHOT_CALL_ID_ENABLED_DEFAULT, getDefaultLog());
+      }
+      static void setInstallSnapshotCallIdEnabled(RaftProperties properties, boolean installSnapshotCallIdEnabled) {
+        setBoolean(properties::setBoolean, INSTALL_SNAPSHOT_CALL_ID_ENABLED_KEY, installSnapshotCallIdEnabled);
       }
 
       String WAIT_TIME_MIN_KEY = PREFIX + ".wait-time.min";

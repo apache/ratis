@@ -47,6 +47,7 @@ import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
 
 import static org.apache.ratis.server.impl.ServerProtoUtils.toReadIndexReplyProto;
 import static org.apache.ratis.server.impl.ServerProtoUtils.toReadIndexRequestProto;
@@ -59,6 +60,7 @@ class ReadRequestHandler {
   private final ServerState state;
   private final StateMachine stateMachine;
   private final RaftServerConfigKeys.Read.Option readOption;
+  private final boolean waitForApplyOnStaleRead;
 
   private final CompletableFuture<RaftClientReply> dummySuccessReply;
 
@@ -67,6 +69,7 @@ class ReadRequestHandler {
     this.state = server.getState();
     this.stateMachine = server.getStateMachine();
     this.readOption = RaftServerConfigKeys.Read.option(properties);
+    this.waitForApplyOnStaleRead = RaftServerConfigKeys.Read.StaleRead.waitForApplyEnabled(properties);
 
     this.dummySuccessReply = CompletableFuture.completedFuture(RaftClientReply.newBuilder()
         .setClientId(ClientId.emptyClientId())
@@ -94,7 +97,13 @@ class ReadRequestHandler {
       return CompletableFuture.completedFuture(
           server.newExceptionReply(request, new StateMachineException(getMemberId(), e)));
     }
-    return processQueryFuture(stateMachine.queryStale(request.getMessage(), minIndex), request);
+    if (!waitForApplyOnStaleRead) {
+      return processQueryFuture(stateMachine.queryStale(request.getMessage(), minIndex), request);
+    }
+    return state.getReadRequests().waitForStaleRead(minIndex, () -> getReadExceptionIfInstallingSnapshot("stale read"))
+        .thenComposeAsync(applied -> processQueryFuture(stateMachine.query(request.getMessage()), request),
+            server.getServerExecutor())
+        .exceptionally(e -> readException2Reply(request, e));
   }
 
   ReadException getReadException(String op, long installSnapshot, boolean started) {
@@ -142,11 +151,12 @@ class ReadRequestHandler {
   }
 
   CompletableFuture<Message> readOnlyAsync(ClientId clientId, ReadRequestTypeProto readRequestType,
-      Message queryMessage) throws IOException {
+      Message queryMessage, Executor executor) throws IOException {
     Objects.requireNonNull(clientId, "clientId == null");
     Objects.requireNonNull(readRequestType, "readRequestType == null");
     Objects.requireNonNull(queryMessage, "queryMessage == null");
     server.assertLifeCycleState(LifeCycle.States.RUNNING);
+    final CompletableFuture<?> read;
     if (readRequestType.getPreferNonLinearizable() || readOption == RaftServerConfigKeys.Read.Option.DEFAULT) {
       if (!server.getInfo().isLeader()) {
         return JavaUtils.completeExceptionally(server.newNotLeaderException());
@@ -154,16 +164,28 @@ class ReadRequestHandler {
       if (!server.getInfo().isLeaderReady()) {
         return JavaUtils.completeExceptionally(new LeaderNotReadyException(getMemberId()));
       }
-      return stateMachine.query(queryMessage);
+      read = CompletableFuture.completedFuture(null);
     } else if (readOption == RaftServerConfigKeys.Read.Option.LINEARIZABLE) {
-      final LeaderStateImpl leader = server.getRole().getLeaderState().orElse(null);
-      return getReadIndex(clientId, readRequestType, leader)
-          .thenCompose(readIndex -> state.getReadRequests().waitToAdvance(readIndex,
-              () -> getReadExceptionIfInstallingSnapshot("local read")))
-          .thenCompose(readIndex -> stateMachine.query(queryMessage));
+      read = readIndexAsync(clientId, readRequestType);
     } else {
       throw new IllegalStateException("Unexpected read option: " + readOption);
     }
+    return read.thenComposeAsync(ignored -> stateMachine.query(queryMessage),
+        executor != null ? executor : server.getServerExecutor());
+  }
+
+  CompletableFuture<Long> readIndexAsync(ClientId clientId, ReadRequestTypeProto readRequestType) throws IOException {
+    Objects.requireNonNull(clientId, "clientId == null");
+    Objects.requireNonNull(readRequestType, "readRequestType == null");
+    if (readRequestType.getPreferNonLinearizable()) {
+      throw new IllegalArgumentException("readIndexAsync does not support preferNonLinearizable");
+    }
+    server.assertLifeCycleState(LifeCycle.States.RUNNING);
+    final LeaderStateImpl leader = server.getRole().getLeaderState().orElse(null);
+    return getReadIndex(clientId, readRequestType, leader)
+        .thenCompose(readIndex -> state.getReadRequests().waitToAdvance(readIndex,
+            () -> getReadExceptionIfInstallingSnapshot("local read"))
+            .thenApply(appliedIndex -> readIndex));
   }
 
   CompletableFuture<RaftClientReply> readAsync(RaftClientRequest request) {

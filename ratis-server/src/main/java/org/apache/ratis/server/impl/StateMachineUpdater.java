@@ -20,10 +20,9 @@ package org.apache.ratis.server.impl;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.metrics.Timekeeper;
 import org.apache.ratis.proto.RaftProtos.CommitInfoProto;
-import org.apache.ratis.protocol.Message;
+import org.apache.ratis.protocol.RaftGroupMemberId;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.server.RaftServerConfigKeys;
-import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.server.raftlog.LogProtoUtils;
 import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
@@ -82,7 +81,8 @@ class StateMachineUpdater implements Runnable {
   private final Thread updater;
   private final AwaitForSignal awaitForSignal;
 
-  private final RaftLogIndex appliedIndex;
+  private final RaftLogIndex submittedApplyIndex;
+  private final RaftLogIndex completedApplyIndex;
   private final RaftLogIndex snapshotIndex;
   private final AtomicReference<Long> stopIndex = new AtomicReference<>();
   private volatile State state = State.RUNNING;
@@ -97,7 +97,8 @@ class StateMachineUpdater implements Runnable {
 
   StateMachineUpdater(StateMachine stateMachine, RaftServerImpl server,
       ServerState serverState, long lastAppliedIndex, RaftProperties properties, LongConsumer appliedIndexConsumer) {
-    this.name = ServerStringUtils.generateUnifiedName(serverState.getMemberId(), getClass());
+    final RaftGroupMemberId id = serverState.getMemberId();
+    this.name = ServerStringUtils.generateUnifiedName(id, getClass());
     this.appliedIndexConsumer = appliedIndexConsumer;
     this.infoIndexChange = s -> LOG.info("{}: {}", name, s);
     this.debugIndexChange = s -> LOG.debug("{}: {}", name, s);
@@ -106,7 +107,8 @@ class StateMachineUpdater implements Runnable {
     this.server = server;
     this.raftLog = serverState.getLog();
 
-    this.appliedIndex = new RaftLogIndex("appliedIndex", lastAppliedIndex);
+    this.submittedApplyIndex = new RaftLogIndex("submittedApplyIndex", lastAppliedIndex);
+    this.completedApplyIndex = new RaftLogIndex("completedApplyIndex", lastAppliedIndex);
     this.snapshotIndex = new RaftLogIndex("snapshotIndex", lastAppliedIndex);
 
     this.triggerSnapshotWhenStopEnabled = RaftServerConfigKeys.Snapshot.triggerWhenStopEnabled(properties);
@@ -125,21 +127,21 @@ class StateMachineUpdater implements Runnable {
         .setThreadGroup(server.getThreadGroup()).build();
     this.awaitForSignal = new AwaitForSignal(name);
     this.stateMachineMetrics = MemoizedSupplier.valueOf(
-        () -> StateMachineMetrics.getStateMachineMetrics(server, appliedIndex, stateMachine));
+        () -> StateMachineMetrics.getStateMachineMetrics(id, submittedApplyIndex, completedApplyIndex));
   }
 
   void start() {
     //wait for RaftServerImpl and ServerState constructors to complete
     stateMachineMetrics.get();
+    notifyAppliedIndex(completedApplyIndex.get());
     updater.start();
-    notifyAppliedIndex(appliedIndex.get());
   }
 
   private void stop() {
     state = State.STOP;
     try {
       LOG.info("{}: closing {}, lastApplied={}", name,
-          JavaUtils.getClassSimpleName(stateMachine.getClass()), stateMachine.getLastAppliedTermIndex());
+          JavaUtils.getClassSimpleName(stateMachine.getClass()), getLastAppliedIndex());
       stateMachine.close();
       if (stateMachineMetrics.isInitialized()) {
         stateMachineMetrics.get().unregister();
@@ -235,9 +237,10 @@ class StateMachineUpdater implements Runnable {
     // When a peer starts, the committed is initialized to 0.
     // It will be updated only after the leader contacts other peers.
     // Thus it is possible to have applied > committed initially.
-    final long applied = getLastAppliedIndex();
+    final long applied = submittedApplyIndex.get();
     for(; applied >= raftLog.getLastCommittedIndex() && state == State.RUNNING && !shouldStop(); ) {
-      if (server.getSnapshotRequestHandler().shouldTriggerTakingSnapshot()) {
+      // Recheck while idle: the auto-trigger threshold may be reached after the last apply future completes.
+      if (shouldTakeSnapshot()) {
         takeSnapshot(applyLogFutures);
       }
       if (awaitForSignal.await(100, TimeUnit.MILLISECONDS)) {
@@ -255,14 +258,15 @@ class StateMachineUpdater implements Runnable {
     Objects.requireNonNull(snapshot, "snapshot == null");
     final long i = snapshot.getIndex();
     snapshotIndex.setUnconditionally(i, infoIndexChange);
-    appliedIndex.setUnconditionally(i, infoIndexChange);
+    submittedApplyIndex.setUnconditionally(i, infoIndexChange);
+    completedApplyIndex.setUnconditionally(i, infoIndexChange);
     notifyAppliedIndex(i);
     state = State.RUNNING;
   }
 
   private CompletableFuture<Void> applyLog(CompletableFuture<Void> applyLogFutures) throws RaftLogIOException {
     final long committed = raftLog.getLastCommittedIndex();
-    for(long applied; (applied = getLastAppliedIndex()) < committed && state == State.RUNNING && !shouldStop(); ) {
+    for(long applied; (applied = submittedApplyIndex.get()) < committed && state == State.RUNNING && !shouldStop(); ) {
       final long nextIndex = applied + 1;
       final LogEntryProto next = raftLog.get(nextIndex);
       if (next != null) {
@@ -272,20 +276,11 @@ class StateMachineUpdater implements Runnable {
           LOG.debug("{}: applying nextIndex={}", this, nextIndex);
         }
 
-        final CompletableFuture<Message> f = server.applyLogToStateMachine(next);
-        final long incremented = appliedIndex.incrementAndGet(debugIndexChange);
-        Preconditions.assertTrue(incremented == nextIndex);
-        if (f != null) {
-          CompletableFuture<Message> exceptionHandledFuture = f.exceptionally(ex -> {
-            LOG.error("Exception while {}: applying txn index={}, nextLog={}", this, nextIndex,
-                    LogProtoUtils.toLogEntryString(next), ex);
-            return null;
-          });
-          applyLogFutures = applyLogFutures.thenCombine(exceptionHandledFuture, (v, message) -> null);
-          f.thenAccept(m -> notifyAppliedIndex(incremented));
-        } else {
-          notifyAppliedIndex(incremented);
-        }
+        // Increment before applying so that the submitted index covers the entry while it is being applied.
+        final long incremented = submittedApplyIndex.incrementAndGet(debugIndexChange);
+        Preconditions.assertSame(nextIndex, incremented, "nextIndex");
+        final CompletableFuture<?> f = server.applyLogToStateMachine(next);
+        applyLogFutures = applyLogFutures.runAfterBoth(f, () -> notifyAppliedIndex(incremented));
       } else {
         LOG.debug("{}: logEntry {} is null. There may be snapshot to load. state:{}",
             this, nextIndex, state);
@@ -355,8 +350,7 @@ class StateMachineUpdater implements Runnable {
     } else if (shouldStop()) {
       return shouldTakeSnapshotAtStop() && getLastAppliedIndex() - snapshotIndex.get() > 0;
     }
-    return state == State.RUNNING &&
-        getStateMachineLastAppliedIndex() - snapshotIndex.get() >= autoSnapshotThreshold;
+    return state == State.RUNNING && getLastAppliedIndex() - snapshotIndex.get() >= autoSnapshotThreshold;
   }
 
   /**
@@ -380,17 +374,17 @@ class StateMachineUpdater implements Runnable {
     this.isRemoving = true;
   }
 
-  private long getLastAppliedIndex() {
-    return appliedIndex.get();
+  /** @return the index of the last log entry submitted to the state machine; the apply may still be in progress. */
+  long getSubmittedApplyIndex() {
+    return submittedApplyIndex.get();
+  }
+
+  long getLastAppliedIndex() {
+    return completedApplyIndex.get();
   }
 
   private void notifyAppliedIndex(long index) {
+    completedApplyIndex.updateToMax(index, debugIndexChange);
     appliedIndexConsumer.accept(index);
-  }
-
-  long getStateMachineLastAppliedIndex() {
-    return Optional.ofNullable(stateMachine.getLastAppliedTermIndex())
-        .map(TermIndex::getIndex)
-        .orElse(RaftLog.INVALID_LOG_INDEX);
   }
 }

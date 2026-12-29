@@ -32,6 +32,7 @@ on:
       # ignore .github except this workflow and the ones used transitively
       - '.github/**'
       - '!.github/actions/**'
+      - '!.github/workflows/populate-cache.yaml'
       - '!.github/workflows/post-commit.yaml'
       - '!.github/workflows/ci.yaml'
       - '!.github/workflows/check.yaml'
@@ -49,6 +50,7 @@ on:
       # ignore .github except this workflow and the ones used transitively
       - '.github/**'
       - '!.github/actions/**'
+      - '!.github/workflows/populate-cache.yaml'
       - '!.github/workflows/post-commit.yaml'
       - '!.github/workflows/ci.yaml'
       - '!.github/workflows/check.yaml'
@@ -60,9 +62,14 @@ concurrency:
 permissions: { }
 
 jobs:
+  cache:
+    uses: $/.github/workflows/populate-cache.yaml
+
   CI:
+    needs:
+      - cache
     if: github.event_name == 'pull_request'
-      || github.repository == 'apache/ratis'
+      || github.repository_owner == 'apache'
       || github.ref_name != 'master'
     uses: $/.github/workflows/ci.yaml
     secrets:

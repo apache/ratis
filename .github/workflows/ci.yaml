@@ -33,23 +33,11 @@ on:
 
 permissions: { }
 
-jobs:
-  cache:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout project
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Cache Maven Wrapper
-        uses: $/.github/actions/cache-maven-wrapper
-        with:
-          restore-only: false
+env:
+  JAVA_VERSION: 25
 
+jobs:
   build:
-    needs:
-      - cache
     uses: $/.github/workflows/check.yaml
     with:
       script: build
@@ -77,8 +65,6 @@ jobs:
       DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
 
   release:
-    needs:
-      - cache
     uses: $/.github/workflows/check.yaml
     with:
       script: release
@@ -99,8 +85,6 @@ jobs:
       DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
 
   basic:
-    needs:
-      - cache
     strategy:
       matrix:
         check:
@@ -117,8 +101,6 @@ jobs:
       DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
 
   errorprone:
-    needs:
-      - cache
     uses: $/.github/workflows/check.yaml
     with:
       java-version: '17'
@@ -128,8 +110,6 @@ jobs:
       DEVELOCITY_ACCESS_KEY: ${{ secrets.DEVELOCITY_ACCESS_KEY }}
 
   unit:
-    needs:
-      - cache
     strategy:
       matrix:
         profile:
@@ -160,19 +140,9 @@ jobs:
           with:
             fetch-depth: 0
             persist-credentials: false
-        - name: Cache for maven dependencies
-          uses: actions/cache/restore@v6
-          with:
-            path: |
-              ~/.m2/repository
-              !~/.m2/repository/org/apache/ratis
-            key: maven-repo-${{ hashFiles('**/pom.xml') }}
-            restore-keys: |
-              maven-repo-
         - name: Setup java 17
-          uses: actions/setup-java@v6
+          uses: $/.github/actions/setup-java-with-cache
           with:
-            distribution: 'temurin'
             java-version: 17
         - name: Download artifacts
           uses: actions/download-artifact@v8

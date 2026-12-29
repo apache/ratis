@@ -109,6 +109,7 @@ public class GrpcClientProtocolClient implements Closeable {
     this.name = JavaUtils.memoize(() -> id + "->" + target.getId());
     this.target = target;
     final SizeInBytes flowControlWindow = GrpcConfigKeys.flowControlWindow(properties, LOG::debug);
+    final boolean proxyEnabled = GrpcConfigKeys.proxyEnabled(properties, LOG::debug);
     this.maxMessageSize = GrpcConfigKeys.messageSizeMax(properties, LOG::debug);
     metricClientInterceptor = new MetricClientInterceptor(getName());
     this.clientWorkers = clientWorkers;
@@ -119,9 +120,9 @@ public class GrpcClientProtocolClient implements Closeable {
         .filter(x -> !x.isEmpty()).orElse(target.getAddress());
     final boolean separateAdminChannel = !Objects.equals(clientAddress, adminAddress);
 
-    clientChannel = buildChannel(clientAddress, clientSslContext, flowControlWindow);
+    clientChannel = buildChannel(clientAddress, proxyEnabled, clientSslContext, flowControlWindow);
     adminChannel = separateAdminChannel
-        ? buildChannel(adminAddress, adminSslContext, flowControlWindow)
+        ? buildChannel(adminAddress, proxyEnabled, adminSslContext, flowControlWindow)
         : clientChannel;
 
     asyncStub = RaftClientProtocolServiceGrpc.newStub(clientChannel);
@@ -133,12 +134,9 @@ public class GrpcClientProtocolClient implements Closeable {
     this.channelShutdownForcefulTimeout = GrpcConfigKeys.Client.channelShutdownForcefulTimeout(properties);
   }
 
-  private ManagedChannel buildChannel(String address, SslContext sslContext,
+  private ManagedChannel buildChannel(String address, boolean proxyEnabled, SslContext sslContext,
       SizeInBytes flowControlWindow) {
-    NettyChannelBuilder channelBuilder =
-        NettyChannelBuilder.forTarget(address);
-    // ignore any http proxy for grpc
-    channelBuilder.proxyDetector(uri -> null);
+    final NettyChannelBuilder channelBuilder = GrpcUtil.newNettyChannelBuilder(address, proxyEnabled);
 
     if (sslContext != null) {
       LOG.debug("Setting TLS for {}", address);

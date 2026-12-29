@@ -40,6 +40,7 @@ import org.slf4j.event.Level;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.fail;
@@ -103,6 +104,28 @@ public abstract class RaftStateMachineExceptionTests<CLUSTER extends MiniRaftClu
       Assertions.assertTrue(e.getCause().getMessage().contains("Fake Exception"));
     }
     cluster.shutdown();
+  }
+
+  @Test
+  public void testPendingReadReleasedOnExceptionalCompletion() throws Exception {
+    runWithNewCluster(1, cluster -> {
+      final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
+      final ReadRequests reads = RaftServerTestUtil.getState(leader).getReadRequests();
+      try (final RaftClient client = cluster.createClient(leader.getId())) {
+        final long index = leader.getRaftLog().getNextIndex();
+        final CompletableFuture<Long> applied = reads.waitToAdvance(index, () -> null);
+        Assertions.assertFalse(applied.isDone());
+
+        final RaftClientRequest request = cluster.newRaftClientRequest(
+            client.getId(), leader.getId(), new SimpleMessage("write"));
+        final RaftClientReply reply = client.getClientRpc().sendRequest(request);
+        Assertions.assertFalse(reply.isSuccess());
+        Assertions.assertNotNull(reply.getStateMachineException());
+        Assertions.assertEquals(index, reply.getLogIndex());
+        // A transaction that completes exceptionally must still release reads waiting for its log index.
+        Assertions.assertEquals(index, applied.get(5, TimeUnit.SECONDS).longValue());
+      }
+    });
   }
 
   @Test

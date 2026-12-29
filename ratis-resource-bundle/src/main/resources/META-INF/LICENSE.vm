@@ -221,10 +221,9 @@ under the License.
    limitations under the License.
 
 ## Special cases, for e.g. ASL2.0 licensed works that bundle additional third party works
-#set($bundled_jquery = ${bundled_jquery.equalsIgnoreCase("true")})
 #set($bundled_logo = ${bundled_logo.equalsIgnoreCase("true")})
 #set($bundled_dependencies = ${bundled_dependencies.equalsIgnoreCase("true")})
-#if($bundled_jquery || $bundled_logo || $bundled_dependencies)
+#if($bundled_logo || $bundled_dependencies)
 ====
 ${project.name} contained works
 
@@ -233,34 +232,6 @@ other than ASL v2. Details below.
 
 #end
 ## macros used for including actual text
-#macro(jquery_license)
-----
-This project bundles a copy of the JQuery minified javascript library version
-1.8.3 under the terms of the MIT license.
-
-    Copyright 2012 jQuery Foundation and other contributors
-    http://jquery.com/
-
-    Permission is hereby granted, free of charge, to any person obtaining
-    a copy of this software and associated documentation files (the
-    "Software"), to deal in the Software without restriction, including
-    without limitation the rights to use, copy, modify, merge, publish,
-    distribute, sublicense, and/or sell copies of the Software, and to
-    permit persons to whom the Software is furnished to do so, subject to
-    the following conditions:
-
-    The above copyright notice and this permission notice shall be
-    included in all copies or substantial portions of the Software.
-
-    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-    EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-    MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-    NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
-    LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-    OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
-    WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-
-#end
 #macro(orca_logo_license)
 ----
 This project bundles a derivative image for our Orca Logo. This image is
@@ -1175,7 +1146,6 @@ For the org.apache.hadoop.util.bloom.* classes:
 ## skip Gorilla mux
 ## skip godep
 ## skip underscore
-## skip jquery
 ## skip backbone
 ## relocated jackson 2.4.0 is ASLv2 with no notice
 ## relocated commons_logging 1.1.1 is in NOTICE.vm
@@ -1233,7 +1203,6 @@ with the following copyrights:
 
 ## Skip racc, json-generator, json-parser because it is under Ruby license
 
-## jruby bundles jquery, but we already ref that above.
 JRuby distributes some ruby modules which are distributed under Ruby
 license:
 
@@ -1295,9 +1264,6 @@ You can redistribute it and/or modify it under either the terms of the
      PURPOSE.
 #end
 ## modules with bundled works in source
-#if(${bundled_jquery})
-#jquery_license()
-#end
 #if(${bundled_logo})
 #orca_logo_license()
 #end

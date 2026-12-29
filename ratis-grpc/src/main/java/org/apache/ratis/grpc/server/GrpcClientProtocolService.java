@@ -23,6 +23,7 @@ import org.apache.ratis.protocol.*;
 import org.apache.ratis.protocol.exceptions.AlreadyClosedException;
 import org.apache.ratis.protocol.exceptions.GroupMismatchException;
 import org.apache.ratis.protocol.exceptions.RaftException;
+import org.apache.ratis.protocol.exceptions.ResourceUnavailableException;
 import org.apache.ratis.thirdparty.io.grpc.stub.StreamObserver;
 import org.apache.ratis.proto.RaftProtos.RaftClientReplyProto;
 import org.apache.ratis.proto.RaftProtos.RaftClientRequestProto;
@@ -136,11 +137,14 @@ class GrpcClientProtocolService extends RaftClientProtocolServiceImplBase {
 
   private final OrderedStreamObservers orderedStreamObservers = new OrderedStreamObservers();
 
+  private final int slidingWindowElementLimit;
+
   GrpcClientProtocolService(Supplier<RaftPeerId> idSupplier, RaftClientAsynchronousProtocol protocol,
-      ExecutorService executor) {
+      ExecutorService executor, int slidingWindowElementLimit) {
     this.idSupplier = idSupplier;
     this.protocol = protocol;
     this.executor = executor;
+    this.slidingWindowElementLimit = slidingWindowElementLimit;
   }
 
   RaftPeerId getId() {
@@ -315,7 +319,7 @@ class GrpcClientProtocolService extends RaftClientProtocolServiceImplBase {
 
   private class OrderedRequestStreamObserver extends RequestStreamObserver {
     private final SlidingWindow.Server<PendingOrderedRequest, RaftClientReply> slidingWindow
-        = new SlidingWindow.Server<>(getName(), COMPLETED);
+        = new SlidingWindow.Server<>(getName(), COMPLETED, slidingWindowElementLimit);
     /** The {@link RaftGroupId} for this observer. */
     private final AtomicReference<RaftGroupId> groupId = new AtomicReference<>();
 
@@ -354,7 +358,12 @@ class GrpcClientProtocolService extends RaftClientProtocolServiceImplBase {
         return;
       }
 
-      slidingWindow.receivedRequest(pending, this::processClientRequest);
+      final boolean allowed = slidingWindow.receivedRequest(pending, this::processClientRequest);
+      if (!allowed) {
+        final ResourceUnavailableException exception = new ResourceUnavailableException(
+            getName() + ": the sliding window is full (limit = " + slidingWindowElementLimit + "), rejecting " + r);
+        responseError(exception, () -> "processClientRequest (sliding window is full) for " + r);
+      }
     }
 
     private void sendReply(PendingOrderedRequest ready) {

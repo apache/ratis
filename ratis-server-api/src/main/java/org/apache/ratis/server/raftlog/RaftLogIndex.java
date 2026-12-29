@@ -64,7 +64,7 @@ public class RaftLogIndex {
   }
 
   public boolean updateIncreasingly(long newIndex, Consumer<Object> log) {
-    final long old = index.getAndSet(newIndex);
+    final long old = index.getAndUpdate(oldIndex -> Math.max(oldIndex, newIndex));
     Preconditions.assertTrue(old <= newIndex,
         () -> "Failed to updateIncreasingly for " + name + ": " + old + " -> " + newIndex);
     final boolean updated = old != newIndex;

@@ -189,9 +189,24 @@ if it fails to receive any RPC responses from this peer within this specified ti
 
 | **Property**    | `raft.server.read.timeout`                          |
 |:----------------|:----------------------------------------------------|
-| **Description** | request timeout for linearizable read-only requests |
+| **Description** | timeout for linearizable reads and for stale reads waiting for their minimum index to be applied |
 | **Type**        | TimeDuration                                        |
 | **Default**     | 10s                                                 |
+
+--------------------------------------------------------------------------------
+
+| **Property**    | `raft.server.read.stale-read.wait-for-apply.enabled` |
+|:----------------|:----------------------------------------------------|
+| **Description** | whether the server waits for the minimum index to be applied before serving a stale read |
+| **Type**        | boolean                                             |
+| **Default**     | false                                               |
+
+In both modes, the server rejects a stale read if it has not committed `minIndex`.
+
+* When disabled (default), the server calls `StateMachine.queryStale(message, minIndex)` directly.
+  The state machine can wait for `minIndex` or complete the query exceptionally if it is behind.
+* When enabled, the server waits up to `raft.server.read.timeout` for the state machine to apply
+  entries through `minIndex`, then calls `StateMachine.query(message)`.
 
 --------------------------------------------------------------------------------
 
@@ -232,6 +247,7 @@ if it fails to receive any RPC responses from this peer within this specified ti
 
 * `Read.ReadIndex.Type.APPLIED_INDEX` - Use leader's AppliedIndex
     * Allow leader to return AppliedIndex (instead of CommitIndex) as the ReadIndex
+    * AppliedIndex here is the index of the last log entry submitted to the state machine (its apply may still be in progress)
     * This reduces the time follower applying logs up to ReadIndex since AppliedIndex ≤ CommitIndex
     * This ReadIndex type can be chosen `Read.ReadIndex.Type.COMMIT_INDEX` read latency is too high.
 
@@ -522,6 +538,25 @@ the leader sends a snapshot to follower as specified in the Raft Consensus Algor
 the leader won't send snapshots to follower.
 It will just send a notification to that follower instead.
 The follower's statemachine is responsible for fetching and installing snapshot by some other means.
+
+| **Property**    | `raft.server.log.appender.install.snapshot.call-id.enabled` |
+|:----------------|:-----------------------------------------------------------|
+| **Description** | Assign a call ID to each InstallSnapshot chunk and notification |
+| **Type**        | boolean                                                    |
+| **Default**     | false                                                      |
+
+During a rolling upgrade, leave this setting `false` on all servers. The leader sends call ID `0`, which matches
+the replies from older followers. Upgraded followers echo the request's call ID in either mode. Upgrade all members,
+including listeners, before setting it to `true` and restarting the servers that can become leader. Each log appender
+reads the setting when it is created, so all chunks of a transfer use the same mode.
+
+When enabled, Netty uses the call ID to match replies to requests, and both Netty and gRPC use call IDs to detect
+stale snapshot chunks. An upgraded Netty leader can time out waiting for a snapshot reply from an older follower
+that still returns `0`. Older followers can also reject a new leader's chunks after seeing call IDs from another leader.
+
+This setting is temporary. In the next major release, Ratis will remove it and always assign call IDs to
+InstallSnapshot requests. Upgrade every snapshot recipient to a version that echoes call IDs before allowing a
+leader from that major release to send snapshots.
 
 | **Property**    | `raft.server.log.appender.wait-time.min`       |
 |:----------------|:-----------------------------------------------|

@@ -24,8 +24,8 @@
 
 | Application | Component     | Name                | Type  | Description                                                  |
 |-------------|---------------|---------------------|-------|--------------------------------------------------------------|
-| ratis       | state_machine | appliedIndex        | Gauge | Applied index of state machine                               |
-| ratis       | state_machine | applyCompletedIndex | Gauge | Last log index which completely applied to the state machine |
+| ratis       | state_machine | appliedIndex        | Gauge | Log index submitted to state machine applyTransaction        |
+| ratis       | state_machine | applyCompletedIndex | Gauge | Log index completed by state machine applyTransaction        |
 | ratis       | state_machine | takeSnapshot        | Timer | Time taken for state machine to take a snapshot              |
 
 

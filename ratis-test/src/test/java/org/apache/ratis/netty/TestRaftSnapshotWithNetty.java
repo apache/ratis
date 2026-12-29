@@ -17,9 +17,16 @@
  */
 package org.apache.ratis.netty;
 
+import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.statemachine.RaftSnapshotBaseTest;
+import org.junit.jupiter.api.Test;
 
 public class TestRaftSnapshotWithNetty
     extends RaftSnapshotBaseTest<MiniRaftClusterWithNetty>
     implements MiniRaftClusterWithNetty.FactoryGet {
+  @Test
+  public void testInstallSnapshotDuringBootstrapWithCallIds() throws Exception {
+    RaftServerConfigKeys.Log.Appender.setInstallSnapshotCallIdEnabled(getProperties(), true);
+    super.testInstallSnapshotDuringBootstrap();
+  }
 }
