@@ -1218,15 +1218,17 @@ class RaftServerImpl implements RaftServer.Division,
    * This API uses the existing ReadIndex configuration regardless of the configured
    * {@link RaftServerConfigKeys.Read.Option}.
    *
+   * <p>With {@code REPLIED_INDEX}, using this barrier followed by an application query is unsupported
+   * for linearizable reads. The query may observe writes beyond the returned index, so a later read on
+   * another peer can return older state. Use {@link #readOnlyAsync(ClientId, ReadRequestTypeProto, Message, Executor)}
+   * with {@code LINEARIZABLE} so Ratis can check the read when the query completes.
+   *
    * <p>For read-after-write consistency, use the same client ID as the prior writes and set
    * {@code readAfterWriteConsistent} in {@code readRequestType}.
    * The existing ReadIndex and local apply-wait timeouts apply; this API does not introduce an overall timeout.
    * Cancelling or timing out the returned future does not cancel shared work or other readers.
-   * With REPLIED_INDEX, this barrier does not publish state observed by a later caller-owned query.
-   * Use {@link #readOnlyAsync(ClientId, ReadRequestTypeProto, Message, Executor)}
-   * for automatic query-completion checks.
    *
-   * <p>Embedded callers can wait for this future and then execute their local query on the calling thread,
+   * <p>With {@code COMMIT_INDEX} or {@code APPLIED_INDEX}, callers can wait for this future and run a local query,
    * or use an asynchronous continuation with an application executor. Non-async continuations may execute on
    * Ratis completion threads, so attaching a query that way does not isolate query execution from the barrier.
    *

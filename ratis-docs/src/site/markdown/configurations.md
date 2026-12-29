@@ -254,11 +254,13 @@ In both modes, the server rejects a stale read if it has not committed `minIndex
 * `Read.ReadIndex.Type.REPLIED_INDEX` - Batch write replies on the leader.
     * At each batch interval, the leader advances ReadIndex to cover completed application and all writes in the batch, even when the batch is empty.
     * A successful linearizable leader query also advances ReadIndex to cover the leader's submitted apply index before returning its result.
-    * Batching can reduce how long follower reads wait for application. It delays write replies by up to one batch interval.
+    * Batching delays write replies until the next batch and can reduce how long follower reads wait for entries to be applied.
+    * With frequent linearizable leader queries, `REPLIED_INDEX` can behave much like `APPLIED_INDEX`, reducing the benefit of batching for follower reads.
+      If ReadIndex includes entries still being applied, subsequent reads on the leader or a follower may wait for local application to finish.
     * A follower returns `ReadException` if a query completes during snapshot installation.
       It also rejects the result if the submitted apply index or installed snapshot index exceeds the commit index advertised by the leader.
 
-See [Linearizable reads](concept/integration.md#linearizable-reads) for recovery and retry behavior.
+See [Linearizable reads](concept/integration.md#linearizable-reads) for embedded reads, recovery and retry behavior.
 
 | **Property**    | `raft.server.read.read-index.replied-index.batch-interval`                                                                                  |
 |:----------------|:--------------------------------------------------------------------------------------------------------------------------------------------|

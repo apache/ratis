@@ -72,8 +72,10 @@ With `REPLIED_INDEX`, a snapshot can advance a follower beyond the commit index 
 leader. If installation is in progress or the follower is still ahead when a query completes, it returns
 `ReadException`. The blocking client may retry the same peer. To retry on another peer, select it explicitly.
 
-For embedded `REPLIED_INDEX` reads, use `readOnlyAsync()`. The experimental `readIndexAsync()` only
-establishes a barrier and cannot account for state observed by a subsequent application-owned query.
+For embedded linearizable reads with `REPLIED_INDEX`, use `readOnlyAsync()` so Ratis can check the
+result before returning it. Ratis cannot guarantee linearizability if the application calls
+`readIndexAsync()` and then runs its own query. That query can see a write beyond the returned
+ReadIndex while the write reply is still pending. A later read on another peer can then return older state.
 
 #### Client API Patterns
 
