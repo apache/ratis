@@ -25,9 +25,9 @@ import org.apache.ratis.client.api.DataStreamApi;
 import org.apache.ratis.client.api.LeaderElectionManagementApi;
 import org.apache.ratis.client.api.SnapshotManagementApi;
 import org.apache.ratis.client.retry.ClientRetryEvent;
-import org.apache.ratis.client.retry.ExpiryRetryPolicy;
 import org.apache.ratis.conf.Parameters;
 import org.apache.ratis.conf.RaftProperties;
+import org.apache.ratis.proto.RaftProtos.RaftClientRequestProto.TypeCase;
 import org.apache.ratis.proto.RaftProtos.SlidingWindowEntry;
 import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
@@ -42,6 +42,7 @@ import org.apache.ratis.protocol.exceptions.NotLeaderException;
 import org.apache.ratis.protocol.exceptions.RaftException;
 import org.apache.ratis.protocol.exceptions.RaftRetryFailureException;
 import org.apache.ratis.protocol.exceptions.ResourceUnavailableException;
+import org.apache.ratis.protocol.exceptions.TimeoutIOException;
 import org.apache.ratis.retry.RetryPolicy;
 import org.apache.ratis.thirdparty.com.google.common.cache.Cache;
 import org.apache.ratis.thirdparty.com.google.common.cache.CacheBuilder;
@@ -98,6 +99,27 @@ public final class RaftClientImpl implements RaftClient {
       final RaftClientRequest request = newRequestImpl();
       LOG.debug("attempt #{}, newRequest {}", attempt, request);
       return request;
+    }
+
+    /**
+     * Check the age of the given request, which must be the request just returned by {@link #newRequest()}.
+     * Since {@link #newRequest()} is called after the retry sleep and right before sending,
+     * the age already includes the sleep.
+     *
+     * @return the cause to fail the request
+     *         if it is a retry of a write request at least as old as the given max retry age;
+     *         otherwise, return null.
+     */
+    TimeoutIOException getRetryAgeTimeout(RaftClientRequest request, TimeDuration maxRetryAge) {
+      if (getAttemptCount() <= 1 || request == null || !request.is(TypeCase.WRITE)) {
+        return null;
+      }
+      final TimeDuration age = creationTime.elapsedTime();
+      if (age.compareTo(maxRetryAge) < 0) {
+        return null;
+      }
+      return new TimeoutIOException("Request age " + age + " >= max retry age " + maxRetryAge
+          + " (" + RaftClientConfigKeys.Rpc.MAX_RETRY_AGE_KEY + "); not retrying " + request);
     }
 
     CompletableFuture<RaftClientReply> getReplyFuture() {
@@ -177,6 +199,8 @@ public final class RaftClientImpl implements RaftClient {
   private final RaftPeerList peers = new RaftPeerList();
   private final RaftGroupId groupId;
   private final RetryPolicy retryPolicy;
+  /** The oldest write request to retry; see {@link RaftClientConfigKeys.Rpc#MAX_RETRY_AGE_KEY}. */
+  private final TimeDuration maxRetryAge;
 
   @SuppressWarnings({"squid:S3077"}) // Suppress volatile for generic type
   private volatile RaftPeerId leaderId;
@@ -209,8 +233,8 @@ public final class RaftClientImpl implements RaftClient {
     this.leaderId = Objects.requireNonNull(computeLeaderId(leaderId, group),
         () -> "this.leaderId is set to null, leaderId=" + leaderId + ", group=" + group);
     this.repliedCallIds = new RepliedCallIds(clientId);
-    this.retryPolicy = new ExpiryRetryPolicy(RaftClientConfigKeys.Rpc.requestRetryCacheExpiryTime(properties),
-        Objects.requireNonNull(retryPolicy, "retry policy can't be null"));
+    this.retryPolicy = Objects.requireNonNull(retryPolicy, "retry policy can't be null");
+    this.maxRetryAge = RaftClientConfigKeys.Rpc.maxRetryAge(properties);
 
     clientRpc.addRaftPeers(group.getPeers());
     this.clientRpc = clientRpc;
@@ -352,6 +376,18 @@ public final class RaftClientImpl implements RaftClient {
   @Override
   public DataStreamApi getDataStreamApi() {
     return dataStreamApi.get();
+  }
+
+  /**
+   * Check the age of the given request just built by {@link PendingClientRequest#newRequest()}.
+   *
+   * @return the exception to fail the request, the same as when the retry policy gives up,
+   *         if it is a retry of a write request older than {@link #maxRetryAge};
+   *         otherwise, return null.
+   */
+  IOException checkRetryAge(PendingClientRequest pending, RaftClientRequest request) {
+    final TimeoutIOException cause = pending.getRetryAgeTimeout(request, maxRetryAge);
+    return cause == null ? null : noMoreRetries(pending.newClientRetryEvent(request, cause));
   }
 
   IOException noMoreRetries(ClientRetryEvent event) {

@@ -74,6 +74,11 @@ public interface UnorderedAsync {
     }
 
     final RaftClientRequest request = pending.newRequest();
+    final IOException tooOld = client.checkRetryAge(pending, request);
+    if (tooOld != null) {
+      f.completeExceptionally(tooOld);
+      return;
+    }
     final int attemptCount = pending.getAttemptCount();
 
     final ClientId clientId = client.getId();

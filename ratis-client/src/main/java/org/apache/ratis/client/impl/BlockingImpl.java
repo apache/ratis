@@ -104,6 +104,10 @@ class BlockingImpl implements BlockingApi {
     };
     while (true) {
       final RaftClientRequest request = pending.newRequest();
+      final IOException tooOld = client.checkRetryAge(pending, request);
+      if (tooOld != null) {
+        throw tooOld;
+      }
       IOException ioe = null;
       try {
         final RaftClientReply reply = sendRequest(request);
