@@ -316,7 +316,7 @@ public interface RaftServerConfigKeys {
          */
         APPLIED_INDEX,
 
-        /** ReadIndex returns leader's repliedIndex, the index of the last replied request. */
+        /** The leader advances ReadIndex when flushing write replies and completing linearizable queries. */
         REPLIED_INDEX
       }
 
