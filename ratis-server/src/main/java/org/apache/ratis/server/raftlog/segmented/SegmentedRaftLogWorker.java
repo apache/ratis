@@ -279,17 +279,6 @@ class SegmentedRaftLogWorker {
     LOG.info("{} close()", name);
   }
 
-  /**
-   * A snapshot has just been installed on the follower. Need to update the IO
-   * worker's state accordingly.
-   */
-  void syncWithSnapshot(long lastSnapshotIndex) {
-    queue.clear();
-    setLastWrittenIndex(lastSnapshotIndex, "syncWithSnapshot");
-    safeCacheEvictIndex.setUnconditionally(lastSnapshotIndex, infoIndexChange);
-    pendingFlushNum = 0;
-  }
-
   @Override
   public String toString() {
     return name;
@@ -345,19 +334,18 @@ class SegmentedRaftLogWorker {
               }
             }
           } catch (IOException e) {
-            if (task.getEndIndex() < lastWrittenIndex) {
-              LOG.info("Ignore IOException when handling task " + task
-                  + " which is smaller than the lastWrittenIndex."
-                  + " There should be a snapshot installed.", e);
-            } else {
-              task.failed(e);
-              if (logIOException == null) {
+            task.failed(e);
+            if (logIOException == null) {
+              if (task instanceof PurgeLog) {
+                // A failure to delete obsolete segments must not prevent subsequent appends.
+                LOG.warn("{}: Failed to execute {}", name, task, e);
+              } else {
                 logIOException = new RaftLogIOException("Log already failed"
                     + " at index " + task.getEndIndex()
                     + " for task " + task, e);
               }
-              continue;
             }
+            continue;
           }
           task.done();
         }
@@ -434,7 +422,9 @@ class SegmentedRaftLogWorker {
         .whenComplete((v, e) -> {
           logSyncTimerContext.stop();
           if (e == null) {
-            updateFlushedIndexIncreasingly(scheduledFlushIndex);
+            if (advanceFlushIndex(scheduledFlushIndex, traceIndexChange)) {
+              postUpdateFlushedIndex();
+            }
           } else {
             LOG.error("{} Failed asyncFlush", this, e);
             server.close();
@@ -448,18 +438,31 @@ class SegmentedRaftLogWorker {
     }
   }
 
-  private void updateFlushedIndexIncreasingly() {
-    updateFlushedIndexIncreasingly(lastWrittenIndex);
+  /** Keep async flush completions and snapshot installation from interleaving these updates. */
+  private boolean advanceFlushIndex(long i, Consumer<Object> log) {
+    synchronized (writeTasks) {
+      if (!flushIndex.updateToMax(i, log)) {
+        return false;
+      }
+      // Only entries beyond the new index may still be waiting for a flush.
+      pendingFlushNum = Math.toIntExact(lastWrittenIndex - i);
+      writeTasks.updateIndex(i);
+      return true;
+    }
   }
 
-  private void updateFlushedIndexIncreasingly(long index) {
-    flushIndex.updateIncreasingly(index, traceIndexChange);
-    postUpdateFlushedIndex(Math.toIntExact(lastWrittenIndex - index));
-    writeTasks.updateIndex(index);
+  private void updateFlushedIndexIncreasingly() {
+    flushIndex.updateIncreasingly(lastWrittenIndex, traceIndexChange);
+    postUpdateFlushedIndex(0);
+    writeTasks.updateIndex(lastWrittenIndex);
   }
 
   private void postUpdateFlushedIndex(int count) {
     pendingFlushNum = count;
+    postUpdateFlushedIndex();
+  }
+
+  private void postUpdateFlushedIndex() {
     Optional.ofNullable(submitUpdateCommitEvent).ifPresent(Runnable::run);
   }
 
@@ -498,6 +501,31 @@ class SegmentedRaftLogWorker {
 
   Task purge(TruncationSegments ts) {
     return addIOTask(new PurgeLog(ts));
+  }
+
+  /** Queue the snapshot behind earlier writes so their futures can complete. */
+  Task installSnapshot(long snapshotIndex) {
+    return addIOTask(new InstallSnapshot(snapshotIndex));
+  }
+
+  private final class InstallSnapshot extends Task {
+    private final long snapshotIndex;
+
+    private InstallSnapshot(long snapshotIndex) {
+      this.snapshotIndex = snapshotIndex;
+    }
+
+    @Override
+    void execute() {
+      lastWrittenIndex = Math.max(lastWrittenIndex, snapshotIndex);
+      advanceFlushIndex(snapshotIndex, infoIndexChange);
+      safeCacheEvictIndex.updateToMax(snapshotIndex, infoIndexChange);
+    }
+
+    @Override
+    long getEndIndex() {
+      return snapshotIndex;
+    }
   }
 
   private final class PurgeLog extends Task {
