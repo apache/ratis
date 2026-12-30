@@ -27,6 +27,7 @@ import org.apache.ratis.conf.Parameters;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.grpc.GrpcConfigKeys;
 import org.apache.ratis.grpc.MiniRaftClusterWithGrpc;
+import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.retry.RetryPolicies;
 import org.apache.ratis.robustness.counter.CounterHistoryAdapter;
 import org.apache.ratis.robustness.counter.CounterHistoryAdapter.Operation;
@@ -62,20 +63,22 @@ public class TestGrpcFaultInjection extends BaseTest {
         RaftTestUtil.waitForLeader(cluster);
         try (RaftClient client = cluster.createClient(
             RetryPolicies.retryUpToMaximumCountWithFixedSleep(10, HUNDRED_MILLIS))) {
-          faults.loseNextWriteReply();
+          final CompletableFuture<ClientId> lost = faults.loseNextWriteReply();
           assertEquals(1L, history.record(0, client.getId().toString(), Operation.INCREMENT, "leader",
               () -> client.async().send(CounterCommand.INCREMENT.getMessage())).get(10, TimeUnit.SECONDS).longValue());
-          faults.delayNextReply(200);
+          assertEquals(client.getId(), lost.get(1, TimeUnit.SECONDS));
+          final CompletableFuture<ClientId> delayedReply = faults.delayNextReply(200);
           final CompletableFuture<Long> first = history.record(0, client.getId().toString(), Operation.INCREMENT, "leader",
               () -> client.async().send(CounterCommand.INCREMENT.getMessage()));
           final CompletableFuture<Long> second = history.record(1, client.getId().toString(), Operation.INCREMENT, "leader",
               () -> client.async().send(CounterCommand.INCREMENT.getMessage()));
           assertEquals(2L, first.get(10, TimeUnit.SECONDS).longValue());
           assertEquals(3L, second.get(10, TimeUnit.SECONDS).longValue());
-          faults.delayNextRequest(200);
+          assertEquals(client.getId(), delayedReply.get(1, TimeUnit.SECONDS));
+          final CompletableFuture<ClientId> delayedRequest = faults.delayNextRequest(200);
           assertEquals(4L, history.record(0, client.getId().toString(), Operation.INCREMENT, "leader",
               () -> client.async().send(CounterCommand.INCREMENT.getMessage())).get(10, TimeUnit.SECONDS).longValue());
-          assertEquals(3, faults.getInjectedCount());
+          assertEquals(client.getId(), delayedRequest.get(1, TimeUnit.SECONDS));
           history.record(0, client.getId().toString(), Operation.QUERY, "leader",
               () -> client.async().sendReadOnly(CounterCommand.GET.getMessage())).get(10, TimeUnit.SECONDS);
         }

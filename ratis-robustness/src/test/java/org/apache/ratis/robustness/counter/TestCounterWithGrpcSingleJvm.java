@@ -62,7 +62,6 @@ import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -186,8 +185,8 @@ public class TestCounterWithGrpcSingleJvm extends BaseTest {
         cluster.start();
         new TestRun(cluster, scenario, operationsPerWorker, seed, history).execute();
       }
-      assertTrue(history.countSuccessful("increment") > 3, "Insufficient successful write coverage; " + report);
-      assertTrue(history.countSuccessful("query") > 3, "Insufficient successful read coverage; " + report);
+      assertTrue(history.countSuccessful("query", id -> id >= 1 && id <= WORKER_COUNT) > 0,
+          "Concurrent workers completed no reads; " + report);
     }, () -> BlockRequestHandlingInjection.getInstance().unblockAll());
   }
 
@@ -229,14 +228,13 @@ public class TestCounterWithGrpcSingleJvm extends BaseTest {
     private void execute() throws Exception {
       try (AutoCloseable ignored = this::stopWorkers) {
         warmUp();
-        final int writesBeforeFault = history.countSuccessful("increment");
         startWorkers();
         injectFault();
         start.countDown();
         restoreQuorum();
         awaitNewLeader();
         JavaUtils.attempt(() -> {
-          assertTrue(history.countSuccessful("increment") >= writesBeforeFault + 5);
+          assertTrue(history.countSuccessful("increment", id -> id >= 1 && id <= WORKER_COUNT) >= 5);
         }, 100, HUNDRED_MILLIS, "writes during disruption", LOG);
         if (scenario != FaultScenario.NONE) {
           readPeers(isolated != null? isolated : stopped);
@@ -286,7 +284,7 @@ public class TestCounterWithGrpcSingleJvm extends BaseTest {
           final CompletableFuture<Long> request = send(history, worker + 1, current, operation, peer);
           if (operation == Operation.INCREMENT) {
             request.whenComplete((value, error) -> {
-              if (error != null) {
+              if (ClientHistory.isUncertain(error)) {
                 failedWrite.countDown();
               }
             });

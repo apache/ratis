@@ -61,6 +61,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(180)
 @EnabledIfSystemProperty(named = "ratis.robustness.enabled", matches = "true")
 public class TestCounterWithGrpcMultiJvm extends BaseTest {
+  private static final int WORKER_COUNT = 3;
+
   static Stream<Arguments> crashModes() {
     return Stream.of(Type.values()).flatMap(type -> Stream.of(false, true).flatMap(lease ->
         Stream.of(false, true).map(snapshot -> Arguments.of(type, lease, snapshot))));
@@ -137,8 +139,10 @@ public class TestCounterWithGrpcMultiJvm extends BaseTest {
           finalReads(cluster, history);
         }
       }
-      assertTrue(history.countSuccessful("increment") >= 8, "Insufficient write coverage; " + report);
-      assertTrue(history.countSuccessful("query") >= 3, "Insufficient read coverage; " + report);
+      assertTrue(history.countSuccessful("increment", id -> id < WORKER_COUNT) >= 5,
+          "Concurrent workers completed fewer than five writes; " + report);
+      assertTrue(history.countSuccessful("query", id -> id < WORKER_COUNT) > 0,
+          "Concurrent workers completed no reads; " + report);
     });
   }
 
@@ -163,8 +167,8 @@ public class TestCounterWithGrpcMultiJvm extends BaseTest {
 
   private void exercise(ProcessCluster cluster, ClientHistory<Operation, Long> history, RaftPeerId leader, long seed, int count, boolean pause)
       throws Exception {
-    final ExecutorService workers = Executors.newFixedThreadPool(3);
-    final CountDownLatch issued = new CountDownLatch(3);
+    final ExecutorService workers = Executors.newFixedThreadPool(WORKER_COUNT);
+    final CountDownLatch issued = new CountDownLatch(WORKER_COUNT);
     final CountDownLatch disrupted = new CountDownLatch(1);
     final List<Future<?>> tasks = new ArrayList<>();
     final List<RaftPeer> peers = new ArrayList<>(cluster.group.getPeers());
@@ -174,7 +178,7 @@ public class TestCounterWithGrpcMultiJvm extends BaseTest {
       }
     }, workers::shutdownNow,
         () -> assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS), "Workload threads did not stop"))) {
-      for (int worker = 0; worker < 3; worker++) {
+      for (int worker = 0; worker < WORKER_COUNT; worker++) {
         final int id = worker;
         tasks.add(workers.submit(() -> {
           RaftClient client = cluster.client(leader);

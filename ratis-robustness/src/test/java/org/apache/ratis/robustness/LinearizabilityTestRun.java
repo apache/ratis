@@ -71,8 +71,11 @@ public final class LinearizabilityTestRun<I, O> {
     Objects.requireNonNull(workload, "workload");
     Objects.requireNonNull(cleanup, "cleanup");
     // Try-with-resources preserves the workload failure when cleanup also fails.
-    try (AutoCloseable ignored = cleanup::run) {
-      workload.run();
+    try {
+      try (AutoCloseable ignored = cleanup::run) {
+        workload.run();
+      }
+      history.write(reportDirectory, true);
     } catch (Exception | Error failure) {
       history.putMetadata("harnessFailure", failure.toString());
       try {
@@ -82,7 +85,6 @@ public final class LinearizabilityTestRun<I, O> {
       }
       throw failure;
     }
-    history.write(reportDirectory);
     assertEquals(LinearizabilityChecker.Verdict.VALID, checker.check(reportDirectory), "See " + reportDirectory);
   }
 }

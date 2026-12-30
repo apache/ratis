@@ -95,6 +95,35 @@ public class TestLinearizabilityTestRun {
   }
 
   @Test
+  public void testAsyncProgrammingErrorCannotBeIgnoredByWorker() throws Exception {
+    final LinearizabilityTestRun<Operation, Long> run = run(directory, missingChecker());
+    final IllegalArgumentException failure = new IllegalArgumentException("bad request");
+    final IllegalStateException recorded = assertThrows(IllegalStateException.class, () -> run.execute(() -> {
+      final CompletableFuture<RaftClientReply> request = new CompletableFuture<>();
+      run.getHistory().record(0, "client", Operation.INCREMENT, "leader", () -> request);
+      request.completeExceptionally(failure);
+    }));
+    assertSame(failure, recorded.getCause());
+    assertTrue(history().getAsJsonObject("metadata").has("harnessFailure"));
+    assertEquals("error", history().getAsJsonArray("operations").get(0).getAsJsonObject().get("outcome").getAsString());
+  }
+
+  @Test
+  public void testMalformedReplyDuringCleanupSkipsChecker() throws Exception {
+    final LinearizabilityTestRun<Operation, Long> run = run(directory, missingChecker());
+    final CompletableFuture<RaftClientReply> request = new CompletableFuture<>();
+    final RaftClientReply malformed = RaftClientReply.newBuilder().setClientId(ClientId.randomId())
+        .setServerId(RaftPeerId.valueOf("s0")).setGroupId(RaftGroupId.randomId())
+        .setSuccess().setMessage(Message.valueOf("bad")).build();
+    final IllegalStateException error = assertThrows(IllegalStateException.class, () -> run.execute(
+        () -> run.getHistory().record(0, "client", Operation.QUERY, "s0", () -> request),
+        () -> request.complete(malformed)));
+    assertInstanceOf(IllegalArgumentException.class, error.getCause());
+    assertTrue(history().getAsJsonObject("metadata").has("harnessFailure"));
+    assertFalse(Files.exists(directory.resolve("checker-stdout.json")));
+  }
+
+  @Test
   public void testWorkloadFailureSavesHistoryAndSkipsChecker() throws Exception {
     final LinearizabilityTestRun<Operation, Long> run = run(directory, missingChecker());
     final IOException original = new IOException("workload failed");

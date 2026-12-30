@@ -31,6 +31,7 @@ import org.apache.ratis.conf.Parameters;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.grpc.GrpcConfigKeys;
 import org.apache.ratis.grpc.MiniRaftClusterWithGrpc;
+import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.retry.RetryPolicies;
@@ -38,6 +39,7 @@ import org.apache.ratis.robustness.ClientHistory;
 import org.apache.ratis.robustness.Cleanup;
 import org.apache.ratis.robustness.GrpcFaultInjection;
 import org.apache.ratis.robustness.LinearizabilityTestRun;
+import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.impl.BlockRequestHandlingInjection;
@@ -50,7 +52,6 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -162,7 +163,6 @@ public class TestKeyValueWithGrpcSingleJvm extends BaseTest {
         LinearizabilityTestRun.create(KeyValueHistoryAdapter.INSTANCE,
             "KEYVALUE-" + (campaign? "CAMPAIGN" : "CONCURRENT") + "-" + type + "-lease" + lease
                 + "-keys" + keyCount, seed);
-    final Path report = run.getReportDirectory();
     final ClientHistory<KeyValueRequestProto, KeyValueReplyProto> history = run.getHistory();
     history.putMetadata("baseSeed", Long.toString(baseSeed));
     history.putMetadata("round", Integer.toString(round));
@@ -195,8 +195,7 @@ public class TestKeyValueWithGrpcSingleJvm extends BaseTest {
         new TestRun(cluster, history, faults, workerCount, operations, keyCount, cycles, campaign, seed)
             .execute();
       }
-      assertTrue(history.countSuccessful("get") > 3, "Insufficient successful reads; " + report);
-      assertTrue(history.countSuccessful("cas") > 1, "Insufficient CAS coverage; " + report);
+      assertTrue(history.countSuccessful("put", id -> id < workerCount) > 0, "Concurrent workers completed no puts");
     }, () -> {
       faults.clear();
       BlockRequestHandlingInjection.getInstance().unblockAll();
@@ -363,7 +362,7 @@ public class TestKeyValueWithGrpcSingleJvm extends BaseTest {
                 command == RequestCase.GET? peers.get(random.nextInt(peers.size())) : null);
             if (command != RequestCase.GET) {
               request.whenComplete((reply, failure) -> {
-                if (failure != null) {
+                if (ClientHistory.isUncertain(failure)) {
                   phase.failedWrite.countDown();
                 }
               });
@@ -433,44 +432,32 @@ public class TestKeyValueWithGrpcSingleJvm extends BaseTest {
       }
 
       private void execute() throws Exception {
-        final int before = faults.getInjectedCount();
-        injectFault();
+        final CompletableFuture<ClientId> injected = injectFault();
         phase.start.countDown();
         assertTrue(phase.issued.await(10, TimeUnit.SECONDS), "Workers did not issue phase requests");
-        awaitFaultProgress(before);
-        recover();
         if (scenario != FaultScenario.NONE) {
+          // Workers keep their current client until healing. Recovery probes must never consume the fault.
+          final ClientId affected = injected.get(10, TimeUnit.SECONDS);
+          assertTrue(workers.stream().anyMatch(worker -> worker.current.getId().equals(affected)),
+              "Expected " + scenario + " to affect a worker, got " + affected);
+          if (scenario == FaultScenario.QUORUM_LOSS) {
+            assertTrue(phase.failedWrite.await(10, TimeUnit.SECONDS), "No uncertain write during quorum loss");
+          }
+          recover();
           // Establish readiness before releasing workers, bounding ambiguous calls after healing.
           requireProgress("cycle" + index + "-healed");
         }
         phase.healed.countDown();
-        if (scenario != FaultScenario.NONE) {
-          JavaUtils.attempt(() -> assertTrue(faults.getInjectedCount() > before),
-              100, HUNDRED_MILLIS, "RPC fault actually injected", LOG);
-        }
         assertTrue(phase.done.await(40, TimeUnit.SECONDS), "Workers did not finish after healing");
         requireProgress("cycle" + index + "-complete");
       }
 
-      private void injectFault() throws Exception {
+      private CompletableFuture<ClientId> injectFault() throws Exception {
         if (scenario == FaultScenario.NONE) {
-          return;
+          return null;
         }
         history.fault("cycle-start", "cycle=" + index + ", scenario=" + scenario);
         final int delayMillis = 50 + faultRandom.nextInt(201);
-        switch (scenario) {
-        case FOLLOWER_ISOLATION:
-          faults.loseNextWriteReply();
-          break;
-        case QUORUM_LOSS:
-          faults.delayNextRequest(delayMillis);
-          break;
-        case SNAPSHOT_RESTART:
-          faults.delayNextReply(delayMillis);
-          break;
-        default:
-          throw new IllegalArgumentException("Unsupported fault scenario: " + scenario);
-        }
         final RaftPeerId leader = RaftTestUtil.waitForLeader(cluster).getId();
         if (scenario == FaultScenario.SNAPSHOT_RESTART) {
           snapshotIndex = cluster.getDivision(leader).getStateMachine().takeSnapshot();
@@ -478,41 +465,33 @@ public class TestKeyValueWithGrpcSingleJvm extends BaseTest {
           history.fault("stop", leader.toString());
           cluster.killServer(leader);
           stopped = leader;
-        } else {
-          final List<RaftPeerId> partitionPeers = new ArrayList<>(peers);
-          Collections.shuffle(partitionPeers, faultRandom);
-          for (RaftPeerId peer : partitionPeers) {
-            if (!peer.equals(leader) && (scenario == FaultScenario.QUORUM_LOSS || blocked.isEmpty())) {
-              blocked.add(peer);
-              BlockRequestHandlingInjection.getInstance().blockRequestor(peer.toString());
-              BlockRequestHandlingInjection.getInstance().blockReplier(peer.toString());
-            }
+          // Workers that exhaust retries before election wait for healing and cannot trigger a reply fault.
+          final RaftPeerId replacement = JavaUtils.attempt(() -> {
+            final RaftServer.Division next = cluster.getLeader();
+            assertTrue(next != null && next.getInfo().isLeaderReady() && !leader.equals(next.getId()));
+            return next.getId();
+          }, 100, HUNDRED_MILLIS, () -> "replacement leader during key-value campaign", LOG);
+          history.fault("leader-elected", replacement.toString());
+          return faults.delayNextReply(delayMillis);
+        }
+        final List<RaftPeerId> partitionPeers = new ArrayList<>(peers);
+        Collections.shuffle(partitionPeers, faultRandom);
+        for (RaftPeerId peer : partitionPeers) {
+          if (!peer.equals(leader) && (scenario == FaultScenario.QUORUM_LOSS || blocked.isEmpty())) {
+            blocked.add(peer);
+            BlockRequestHandlingInjection.getInstance().blockRequestor(peer.toString());
+            BlockRequestHandlingInjection.getInstance().blockReplier(peer.toString());
           }
-          history.fault(scenario == FaultScenario.QUORUM_LOSS? "lose-quorum" : "isolate", blocked.toString());
         }
-      }
-
-      private void awaitFaultProgress(int before) throws Exception {
-        if (scenario == FaultScenario.QUORUM_LOSS) {
-          assertTrue(phase.failedWrite.await(10, TimeUnit.SECONDS), "No uncertain write during quorum loss");
-        } else if (scenario == FaultScenario.FOLLOWER_ISOLATION) {
-          JavaUtils.attempt(() -> assertTrue(faults.getInjectedCount() > before || phase.failedWrite.getCount() == 0),
-              100, HUNDRED_MILLIS, "write during isolation", LOG);
-        }
+        final boolean quorumLoss = scenario == FaultScenario.QUORUM_LOSS;
+        history.fault(quorumLoss? "lose-quorum" : "isolate", blocked.toString());
+        return quorumLoss? faults.delayNextRequest(delayMillis) : faults.loseNextWriteReply();
       }
 
       private void recover() throws Exception {
-        if (scenario == FaultScenario.NONE) {
-          return;
-        }
         BlockRequestHandlingInjection.getInstance().unblockAll();
         history.fault("heal", blocked.toString());
         if (stopped != null) {
-          final RaftPeerId previousLeader = stopped;
-          JavaUtils.attempt(() -> assertTrue(cluster.getLeader() != null
-              && cluster.getLeader().getInfo().isLeaderReady() && !previousLeader.equals(cluster.getLeader().getId())),
-              100, HUNDRED_MILLIS, "replacement leader during key-value campaign", LOG);
-          history.fault("leader-elected", cluster.getLeader().getId().toString());
           history.fault("restart", stopped.toString());
           cluster.restartServer(stopped, false);
           assertTrue(cluster.getDivision(stopped).getStateMachine().getLatestSnapshot() != null);

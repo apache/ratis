@@ -20,6 +20,7 @@ package org.apache.ratis.robustness;
 import org.apache.ratis.grpc.server.GrpcServices;
 import org.apache.ratis.proto.RaftProtos.RaftClientReplyProto;
 import org.apache.ratis.proto.RaftProtos.RaftClientRequestProto;
+import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.thirdparty.io.grpc.ForwardingServerCall;
 import org.apache.ratis.thirdparty.io.grpc.ForwardingServerCallListener;
 import org.apache.ratis.thirdparty.io.grpc.Metadata;
@@ -31,8 +32,8 @@ import org.apache.ratis.thirdparty.io.grpc.netty.NettyServerBuilder;
 
 import java.util.EnumSet;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** One-shot client RPC faults, installed through the existing gRPC customizer. */
@@ -42,6 +43,7 @@ public final class GrpcFaultInjection implements GrpcServices.Customizer, Server
   private static final class Fault {
     private final Mode mode;
     private final int delayMillis;
+    private final CompletableFuture<ClientId> injected = new CompletableFuture<>();
 
     Fault(Mode mode, int delayMillis) {
       this.mode = mode;
@@ -51,33 +53,30 @@ public final class GrpcFaultInjection implements GrpcServices.Customizer, Server
 
   private final ClientHistory<?, ?> history;
   private final AtomicReference<Fault> armed = new AtomicReference<>();
-  private final AtomicInteger injected = new AtomicInteger();
 
   public GrpcFaultInjection(ClientHistory<?, ?> history) {
     this.history = history;
   }
 
-  public void loseNextWriteReply() {
-    armed.set(new Fault(Mode.LOSE_REPLY, 0));
+  public CompletableFuture<ClientId> loseNextWriteReply() {
+    return arm(Mode.LOSE_REPLY, 0);
   }
 
-  public void delayNextRequest(int millis) {
-    arm(Mode.DELAY_REQUEST, millis);
+  public CompletableFuture<ClientId> delayNextRequest(int millis) {
+    return arm(Mode.DELAY_REQUEST, millis);
   }
 
-  public void delayNextReply(int millis) {
-    arm(Mode.DELAY_REPLY, millis);
+  public CompletableFuture<ClientId> delayNextReply(int millis) {
+    return arm(Mode.DELAY_REPLY, millis);
   }
 
-  private void arm(Mode mode, int millis) {
-    if (millis <= 0 || millis > 1000) {
+  private CompletableFuture<ClientId> arm(Mode mode, int millis) {
+    if (mode != Mode.LOSE_REPLY && (millis <= 0 || millis > 1000)) {
       throw new IllegalArgumentException("Fault delay must be between 1 and 1000 ms");
     }
-    armed.set(new Fault(mode, millis));
-  }
-
-  public int getInjectedCount() {
-    return injected.get();
+    final Fault fault = new Fault(mode, millis);
+    armed.set(fault);
+    return fault.injected;
   }
 
   public void clear() {
@@ -90,12 +89,16 @@ public final class GrpcFaultInjection implements GrpcServices.Customizer, Server
         && armed.compareAndSet(fault, null)? fault : null;
   }
 
-  private void delay(Fault fault, long callId) {
-    history.fault(fault.mode.name(), "callId=" + callId + ", delayMillis=" + fault.delayMillis);
-    injected.incrementAndGet();
+  private void inject(Fault fault, ClientId client, long callId) {
+    history.fault(fault.mode.name(), "callId=" + callId + ", client=" + client + ", delayMillis=" + fault.delayMillis);
+    if (fault.mode == Mode.LOSE_REPLY) {
+      return;
+    }
     try {
       Thread.sleep(fault.delayMillis);
+      fault.injected.complete(client);
     } catch (InterruptedException e) {
+      fault.injected.completeExceptionally(e);
       Thread.currentThread().interrupt();
       throw new IllegalStateException("Interrupted fault injection", e);
     }
@@ -123,11 +126,13 @@ public final class GrpcFaultInjection implements GrpcServices.Customizer, Server
           if (writes.remove(reply.getRpcReply().getCallId()) && reply.getRpcReply().getSuccess()) {
             final Fault fault = take(false);
             if (fault != null) {
-              delay(fault, reply.getRpcReply().getCallId());
+              final ClientId client = ClientId.valueOf(reply.getRpcReply().getRequestorId());
+              inject(fault, client, reply.getRpcReply().getCallId());
               if (fault.mode == Mode.LOSE_REPLY) {
                 // Execution has completed. Break the entire stream so retries see a transport failure.
                 closed = true;
                 super.close(Status.UNAVAILABLE.withDescription("Injected lost write reply"), new Metadata());
+                fault.injected.complete(client);
                 return;
               }
             }
@@ -153,7 +158,8 @@ public final class GrpcFaultInjection implements GrpcServices.Customizer, Server
             writes.add(request.getRpcRequest().getCallId());
             final Fault fault = take(true);
             if (fault != null) {
-              delay(fault, request.getRpcRequest().getCallId());
+              inject(fault, ClientId.valueOf(request.getRpcRequest().getRequestorId()),
+                  request.getRpcRequest().getCallId());
             }
           }
         }

@@ -23,7 +23,7 @@ import org.apache.ratis.thirdparty.com.google.gson.JsonElement;
 /**
  * Defines a workload's history payloads independently of recording and Raft RPC completion.
  * Implementations must be thread-safe; decoding or encoding an invalid reply must throw.
- * JSON null is represented by JsonNull, while a missing output denotes an uncertain operation.
+ * JSON null is represented by JsonNull. Only successful operations have an output.
  */
 public interface HistoryAdapter<I, O> {
   String getModel();
