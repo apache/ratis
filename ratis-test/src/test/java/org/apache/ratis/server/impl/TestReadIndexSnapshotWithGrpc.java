@@ -59,7 +59,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.apache.ratis.server.impl.RaftServerTestUtil.readOnlyAsync;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -72,16 +71,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftClusterWithGrpc.FactoryGet {
   private static final Message GET = Message.valueOf("GET");
   private static final Message WAIT = Message.valueOf("WAIT");
-  private static final AtomicReference<SingleFileSnapshotInfo> SNAPSHOT = new AtomicReference<>();
   private final RaftProperties properties = new RaftProperties();
+  private volatile SingleFileSnapshotInfo leaderSnapshot;
 
   @Override
   public RaftProperties getProperties() {
     return properties;
   }
 
+  @Override
+  public MiniRaftClusterWithGrpc newCluster(int numPeers, int numListeners) {
+    final MiniRaftClusterWithGrpc cluster = MiniRaftClusterWithGrpc.FactoryGet.super.newCluster(numPeers, numListeners);
+    cluster.setStateMachineRegistry(groupId -> new SnapshotStateMachine());
+    return cluster;
+  }
+
   private void configure(Type type, boolean installSnapshotEnabled) {
-    setStateMachine(SnapshotStateMachine.class);
     RaftServerConfigKeys.Log.setLogMetadataEnabled(properties, false);
     RaftServerConfigKeys.Log.Appender.setInstallSnapshotEnabled(properties, installSnapshotEnabled);
     RaftServerConfigKeys.Read.setOption(properties, RaftServerConfigKeys.Read.Option.LINEARIZABLE);
@@ -110,7 +115,7 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
     assertNotNull(snapshot);
     assertEquals(index, snapshot.getIndex());
     assertEquals(Files.size(snapshot.getFile().getPath()), snapshot.getFile().getFileSize());
-    SNAPSHOT.set(snapshot);
+    leaderSnapshot = snapshot;
     return snapshot;
   }
 
@@ -175,7 +180,6 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
         } finally {
           gate.complete(null);
           CodeInjectionForTesting.remove(ReplyFlusher.FLUSH);
-          SNAPSHOT.set(null);
         }
       }
     });
@@ -258,7 +262,6 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
           firstState.reloadGate.complete(null);
           flushGate.complete(null);
           CodeInjectionForTesting.remove(ReplyFlusher.FLUSH);
-          SNAPSHOT.set(null);
         }
       }
     });
@@ -297,14 +300,14 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
     });
   }
 
-  public static class SnapshotStateMachine extends SimpleStateMachine4Testing {
+  private class SnapshotStateMachine extends SimpleStateMachine4Testing {
     private final CompletableFuture<Void> queryEntered = new CompletableFuture<>();
     private final CompletableFuture<Void> queryGate = new CompletableFuture<>();
     private final CompletableFuture<Void> snapshotRestored = new CompletableFuture<>();
     private volatile boolean completeDuringNotification;
     private volatile CompletableFuture<Void> reloadGate = CompletableFuture.completedFuture(null);
 
-    // SimpleStateMachine4Testing writes directly to the snapshot file. Hide its preallocated size until close.
+    // Synchronize with getLatestSnapshot() so readers cannot see a partially written snapshot file.
     @Override
     public synchronized long takeSnapshot() {
       return super.takeSnapshot();
@@ -333,7 +336,7 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
 
     @Override
     public CompletableFuture<TermIndex> notifyInstallSnapshotFromLeader(RoleInfoProto roleInfo, TermIndex first) {
-      final SingleFileSnapshotInfo source = SNAPSHOT.get();
+      final SingleFileSnapshotInfo source = leaderSnapshot;
       if (source == null) {
         return CompletableFuture.completedFuture(null);
       }

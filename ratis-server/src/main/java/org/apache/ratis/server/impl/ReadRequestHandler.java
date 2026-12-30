@@ -90,10 +90,12 @@ class ReadRequestHandler {
   }
 
   void resetLeaderCommit() {
+    assert Thread.holdsLock(server);
     leaderCommit = RaftLog.INVALID_LOG_INDEX;
   }
 
   void updateLeaderCommit(long index) {
+    assert Thread.holdsLock(server);
     if (useRepliedIndex && index > leaderCommit) {
       leaderCommit = index;
     }
