@@ -636,6 +636,7 @@
             <!-- Lets us define more exclusions in child-modules without overriding these -->
             <excludes combine.children="append">
               <exclude>.github/*.md</exclude>
+              <exclude>**/go.sum</exclude>
               <exclude>target/*</exclude>
             </excludes>
           </configuration>
@@ -1032,6 +1033,49 @@
       </build>
     </profile>
 
+    <profile>
+      <id>robustness-tests</id>
+      <modules>
+        <module>ratis-robustness</module>
+      </modules>
+      <properties>
+        <ratis.robustness.checker>${maven.multiModuleProjectDirectory}/target/robustness/linearizability-checker</ratis.robustness.checker>
+        <ratis.robustness.reports>${maven.multiModuleProjectDirectory}/target/robustness/histories</ratis.robustness.reports>
+      </properties>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-surefire-plugin</artifactId>
+            <configuration>
+              <!-- Limit -am to the workloads and their example tests. -->
+              <includes>
+                <include>org.apache.ratis.robustness.**</include>
+                <include>org.apache.ratis.examples.keyvalue.**</include>
+              </includes>
+              <groups>${ratis.robustness.groups}</groups>
+              <systemPropertyVariables>
+                <ratis.robustness.enabled>true</ratis.robustness.enabled>
+                <ratis.robustness.checker>${ratis.robustness.checker}</ratis.robustness.checker>
+                <ratis.robustness.reports>${ratis.robustness.reports}</ratis.robustness.reports>
+              </systemPropertyVariables>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
+      <id>robustness-stress</id>
+      <activation>
+        <property>
+          <name>ratis.robustness.stress</name>
+          <value>true</value>
+        </property>
+      </activation>
+      <properties>
+        <ratis.robustness.groups>stress</ratis.robustness.groups>
+      </properties>
+    </profile>
     <profile>
       <id>grpc-tests</id>
       <build>

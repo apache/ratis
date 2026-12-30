@@ -1,0 +1,189 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.ratis.examples.keyvalue;
+
+import org.apache.ratis.proto.ExamplesProtos.KeyValueReplyProto;
+import org.apache.ratis.proto.ExamplesProtos.KeyValueRequestProto;
+import org.apache.ratis.proto.RaftProtos.LogEntryProto;
+import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
+import org.apache.ratis.proto.RaftProtos.StateMachineLogEntryProto;
+import org.apache.ratis.protocol.Message;
+import org.apache.ratis.server.protocol.TermIndex;
+import org.apache.ratis.server.storage.RaftStorage;
+import org.apache.ratis.server.storage.RaftStorageTestUtils;
+import org.apache.ratis.util.LifeCycle;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newCasRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newGetRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.newPutRequest;
+import static org.apache.ratis.examples.keyvalue.KeyValueClient.parseReply;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Snapshot recovery must preserve every acknowledged value and version. */
+public class TestKeyValueSnapshots {
+  @TempDir
+  private Path directory;
+
+  private long index;
+
+  private static KeyValueStateMachine initialize(RaftStorage storage) throws IOException {
+    final KeyValueStateMachine state = new KeyValueStateMachine();
+    state.getStateMachineStorage().init(storage);
+    state.reinitialize();
+    return state;
+  }
+
+  private KeyValueReplyProto apply(KeyValueStateMachine state, KeyValueRequestProto request) {
+    final LogEntryProto entry = LogEntryProto.newBuilder().setTerm(1).setIndex(++index)
+        .setStateMachineLogEntry(StateMachineLogEntryProto.newBuilder().setLogData(request.toByteString())).build();
+    return parseReply(state.applyTransaction(state.startTransaction(entry, RaftPeerRole.FOLLOWER)).join());
+  }
+
+  private static void assertReply(KeyValueReplyProto reply, String value, long version, boolean success) {
+    assertEquals(success, reply.getSuccess());
+    assertEquals(value, reply.getValue());
+    assertEquals(version, reply.getVersion());
+  }
+
+  private static void assertValue(KeyValueStateMachine state, String key, String value, long version) {
+    assertReply(parseReply(state.query(Message.valueOf(newGetRequest(key))).join()), value, version, true);
+  }
+
+  @Test
+  @Timeout(30)
+  public void testQueriesAndWritesProceedDuringSnapshot() throws Exception {
+    final CountDownLatch captured = new CountDownLatch(1);
+    final CountDownLatch resume = new CountDownLatch(1);
+    try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
+         KeyValueStateMachine state = new KeyValueStateMachine() {
+           @Override
+           public TermIndex getLastAppliedTermIndex() {
+             final TermIndex applied = super.getLastAppliedTermIndex();
+             return new TermIndex() {
+               @Override
+               public long getTerm() {
+                 // Pause after state capture, when the term is used to name the snapshot file.
+                 captured.countDown();
+                 try {
+                   assertTrue(resume.await(10, TimeUnit.SECONDS));
+                 } catch (InterruptedException e) {
+                   Thread.currentThread().interrupt();
+                   throw new IllegalStateException(e);
+                 }
+                 return applied.getTerm();
+               }
+
+               @Override
+               public long getIndex() {
+                 return applied.getIndex();
+               }
+             };
+           }
+         }) {
+      state.getStateMachineStorage().init(storage);
+      state.reinitialize();
+      apply(state, newPutRequest("x", "A"));
+      final ExecutorService executor = Executors.newFixedThreadPool(2);
+      final Future<Long> snapshot = executor.submit(state::takeSnapshot);
+      try {
+        assertTrue(captured.await(10, TimeUnit.SECONDS));
+        final Future<?> traffic = executor.submit(() -> {
+          assertValue(state, "x", "A", 1);
+          assertReply(apply(state, newCasRequest("x", "B", 1)), "B", 2, true);
+          apply(state, newPutRequest("new", "C"));
+          assertValue(state, "x", "B", 2);
+        });
+        traffic.get(5, TimeUnit.SECONDS);
+        resume.countDown();
+        assertEquals(1, snapshot.get(10, TimeUnit.SECONDS).longValue());
+      } finally {
+        resume.countDown();
+        try {
+          snapshot.get(10, TimeUnit.SECONDS);
+        } finally {
+          executor.shutdownNow();
+          assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+        }
+      }
+    }
+
+    try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
+         KeyValueStateMachine recovered = initialize(storage)) {
+      assertEquals(TermIndex.valueOf(1, 1), recovered.getLastAppliedTermIndex());
+      assertValue(recovered, "x", "A", 1);
+      assertValue(recovered, "new", "", 0);
+    }
+  }
+
+  @Test
+  public void testVersionsAndStaleCasSurviveReinitializationAndRestart() throws Exception {
+    final String key = "key-\u6f22\uD83D\uDE80";
+    final String value = "value-\u0000\u00e9";
+    try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
+         KeyValueStateMachine state = initialize(storage)) {
+      assertReply(apply(state, newPutRequest("x", "A")), "A", 1, true);
+      assertReply(apply(state, newPutRequest("x", "B")), "B", 2, true);
+      assertReply(apply(state, newPutRequest("x", "A")), "A", 3, true);
+      apply(state, newPutRequest("empty", ""));
+      apply(state, newPutRequest(key, value));
+      assertReply(apply(state, newCasRequest("x", "stale", 1)), "A", 3, false);
+      final TermIndex snapshot = TermIndex.valueOf(1, index);
+      assertEquals(index, state.takeSnapshot());
+
+      apply(state, newPutRequest("x", "unsnapshotted"));
+      apply(state, newPutRequest("transient", "discarded"));
+      state.pause();
+      assertEquals(LifeCycle.State.PAUSED, state.getLifeCycleState());
+      state.reinitialize();
+
+      assertEquals(LifeCycle.State.RUNNING, state.getLifeCycleState());
+      assertEquals(snapshot, state.getLastAppliedTermIndex());
+      assertValue(state, "x", "A", 3);
+      assertValue(state, "empty", "", 1);
+      assertValue(state, key, value, 1);
+      assertValue(state, "transient", "", 0);
+      assertReply(apply(state, newCasRequest("x", "stale", 1)), "A", 3, false);
+      assertReply(apply(state, newCasRequest("x", "C", 3)), "C", 4, true);
+      assertEquals(index, state.takeSnapshot());
+    }
+
+    try (RaftStorage storage = RaftStorageTestUtils.newRaftStorage(directory.toFile());
+         KeyValueStateMachine recovered = initialize(storage)) {
+      assertEquals(TermIndex.valueOf(1, index), recovered.getLastAppliedTermIndex());
+      assertEquals(LifeCycle.State.RUNNING, recovered.getLifeCycleState());
+      assertValue(recovered, "x", "C", 4);
+      assertValue(recovered, "empty", "", 1);
+      assertValue(recovered, key, value, 1);
+      assertReply(apply(recovered, newCasRequest("x", "stale", 3)), "C", 4, false);
+      assertReply(apply(recovered, newCasRequest("x", "D", 4)), "D", 5, true);
+      assertValue(recovered, "x", "D", 5);
+    }
+  }
+}

@@ -144,6 +144,57 @@ for server: `java -cp ./ratis-examples/target/*.jar org.apache.ratis.examples.co
 replace {serverIndex} with 0, 1, or 2
 for client: `java -cp ./ratis-examples/target/*.jar org.apache.ratis.examples.counter.client.CounterClient`
 
+## Example 4: Versioned Key-Value Store
+
+[`KeyValueStateMachine`](src/main/java/org/apache/ratis/examples/keyvalue/KeyValueStateMachine.java) stores a string value and a version for each key. Each key starts with value `""` and version `0`.
+
+| KeyValueClient method | Behavior |
+| --- | --- |
+| `get(key)` | Return the current value and version without changing state. |
+| `put(key, value)` | Replace the value and increment its version, including a write of the same value. |
+| `cas(key, value, expectedVersion)` | Update only when the current version matches. Otherwise return the current value and version with `success: false`. |
+
+A compare-and-set (CAS) request can fail its version check even when the RPC succeeds. For example, after `A → B → A`, the value is back to `A` but its version has changed. A CAS using the original version will fail.
+
+Keys must be nonempty. Values may be empty. Both must contain well-formed Unicode. Expected versions must be nonnegative integers in the Java `long` range.
+
+Configure a `RaftServer` with your group, server ID and storage properties.
+
+```java
+RaftServerConfigKeys.Read.setOption(properties, RaftServerConfigKeys.Read.Option.LINEARIZABLE);
+RaftServer server = RaftServer.newBuilder()
+    .setServerId(serverId).setGroup(group).setProperties(properties)
+    .setStateMachine(new KeyValueStateMachine()).build();
+server.start();
+```
+
+The request and reply types are generated from [Examples.proto](../ratis-proto/src/main/proto/Examples.proto). The request has a key and one operation. Put and CAS require a value, and CAS also requires an expected version. The state machine rejects malformed writes before log append and checks the version when applying the committed CAS.
+
+Wrap a `RaftClient` connected to that group in a [`KeyValueClient`](src/main/java/org/apache/ratis/examples/keyvalue/KeyValueClient.java). Closing the key-value client closes the underlying Raft client.
+
+```java
+import org.apache.ratis.examples.keyvalue.KeyValueClient;
+import org.apache.ratis.proto.ExamplesProtos.KeyValueReplyProto;
+
+try (KeyValueClient client = new KeyValueClient(raftClient)) {
+  long version = client.put("x", "A").getVersion();
+  KeyValueReplyProto updated = client.cas("x", "B", version);
+  KeyValueReplyProto stale = client.cas("x", "C", version);
+  KeyValueReplyProto read = client.get("x");
+  // For a new key, updated.getSuccess() is true, stale.getSuccess() is false and the read returns "B" at version 2.
+}
+```
+
+For asynchronous calls, use `KeyValueClient.newGetRequest`, `newPutRequest`, `newCasRequest` and `parseReply` with the Raft client API. Enable `Read.Option.LINEARIZABLE` as above when linearizable reads are required.
+
+Snapshots preserve all keys, values and versions using length-prefixed UTF-8 strings and atomic file publication. Normal Ratis message-size settings and available memory bound the application.
+
+Run the key-value client, state machine and snapshot recovery tests from the repository root.
+
+```bash
+mvn -pl ratis-examples -am -Dtest=TestKeyValueClient,TestKeyValueStateMachine,TestKeyValueSnapshots test
+```
+
 ## Pre-Setup Vagrant Pseudo Cluster
 Note: This option is only available to Example 1 and 2
 One can see the interactions of a three server Ratis cluster with a load-generator running against it
