@@ -116,7 +116,7 @@ class SegmentedRaftLogWorker {
     }
   }
 
-  private final class WriteLogTasks {
+  static class WriteLogTasks {
     private final Queue<WriteLog> q = new LinkedList<>();
     private volatile long index;
 
