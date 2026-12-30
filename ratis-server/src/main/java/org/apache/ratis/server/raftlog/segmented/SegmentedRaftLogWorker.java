@@ -346,11 +346,15 @@ class SegmentedRaftLogWorker {
             }
           } catch (IOException e) {
             task.failed(e);
-            // A failure to delete obsolete segments must not prevent subsequent appends.
-            if (logIOException == null && !(task instanceof PurgeLog)) {
-              logIOException = new RaftLogIOException("Log already failed"
-                  + " at index " + task.getEndIndex()
-                  + " for task " + task, e);
+            if (logIOException == null) {
+              if (task instanceof PurgeLog) {
+                // A failure to delete obsolete segments must not prevent subsequent appends.
+                LOG.warn("{}: Failed to execute {}", name, task, e);
+              } else {
+                logIOException = new RaftLogIOException("Log already failed"
+                    + " at index " + task.getEndIndex()
+                    + " for task " + task, e);
+              }
             }
             continue;
           }
