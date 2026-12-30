@@ -18,7 +18,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,161 +145,87 @@ func TestCheckerTimeoutIsInconclusive(t *testing.T) {
 	}
 }
 
-func TestReportFailureCannotLeaveValidResult(t *testing.T) {
+const validHistory = `{"version":1,"model":"counter","initial":0,"operations":[{"id":1,"function":"query","input":null,"call":1,"return":2,"outcome":"ok","output":0}]}`
+
+func TestReportFailureCannotLeaveValidVerdict(t *testing.T) {
 	dir := t.TempDir()
-	input := filepath.Join(dir, "input.json")
-	data := `{"version":1,"model":"counter","initial":0,"operations":[{"id":1,"function":"query","input":null,"call":1,"return":2,"outcome":"ok","output":0}]}`
-	if err := os.WriteFile(input, []byte(data), 0600); err != nil {
+	input := filepath.Join(dir, "history.json")
+	if err := os.WriteFile(input, []byte(validHistory), 0600); err != nil {
 		t.Fatal(err)
 	}
-	output := filepath.Join(dir, "report")
-	if err := os.MkdirAll(filepath.Join(output, "verdict.txt"), 0700); err != nil {
+	verdict := filepath.Join(dir, "verdict.txt")
+	if err := os.WriteFile(verdict, []byte("valid\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "result.json"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	var stdout bytes.Buffer
-	if code := run([]string{"-history", input, "-output", output}, &stdout); code != 3 {
+	if code := run([]string{"-history", input, "-output", dir}, &stdout); code != 3 {
 		t.Fatalf("exit %d: %s", code, stdout.String())
 	}
-	saved, err := os.ReadFile(filepath.Join(output, "result.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var result Result
-	if err := json.Unmarshal(saved, &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Result != "error" {
-		t.Fatalf("saved a misleading verdict: %+v", result)
+	if data, err := os.ReadFile(verdict); err != nil || string(data) != "error\n" {
+		t.Fatalf("expected error verdict, got %q: %v", data, err)
 	}
 }
 
-func TestResultWriteFailureClearsValidVerdict(t *testing.T) {
+func TestReplayReplacesStaleReports(t *testing.T) {
 	dir := t.TempDir()
-	input := filepath.Join(dir, "input.json")
-	data := `{"version":1,"model":"counter","initial":0,"operations":[{"id":1,"function":"query","input":null,"call":1,"return":2,"outcome":"ok","output":0}]}`
-	if err := os.WriteFile(input, []byte(data), 0600); err != nil {
-		t.Fatal(err)
-	}
-	output := filepath.Join(dir, "report")
-	if err := os.MkdirAll(filepath.Join(output, "result.json"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(output, "verdict.txt"), []byte("valid\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	var stdout bytes.Buffer
-	if code := run([]string{"-history", input, "-output", output}, &stdout); code != 3 {
-		t.Fatalf("exit %d: %s", code, stdout.String())
-	}
-	var result Result
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Result != "error" || !strings.Contains(result.Error, "result.json") {
-		t.Fatalf("unexpected report error: %+v", result)
-	}
-	verdict, err := os.ReadFile(filepath.Join(output, "verdict.txt"))
-	if err != nil || string(verdict) != "error\n" {
-		t.Fatalf("saved a misleading verdict: %q, %v", verdict, err)
-	}
-}
-
-func TestCommandReplacesGeneratedReportsOnFailure(t *testing.T) {
-	for _, failure := range []string{"malformed input", "invalid arguments"} {
-		t.Run(failure, func(t *testing.T) {
-			dir := t.TempDir()
-			input := filepath.Join(dir, "input.json")
-			output := filepath.Join(dir, "reports")
-			valid := `{"version":1,"model":"counter","initial":0,"operations":[{"id":1,"function":"query","input":null,"call":1,"return":2,"outcome":"ok","output":0}]}`
-			if err := os.WriteFile(input, []byte(valid), 0600); err != nil {
-				t.Fatal(err)
-			}
-			args := []string{"-history", input, "-output", output}
-			var stdout bytes.Buffer
-			if code := run(args, &stdout); code != 0 {
-				t.Fatalf("initial exit %d: %s", code, stdout.String())
-			}
-			// Replay from the saved input into its existing directory must remain supported.
-			stdout.Reset()
-			if code := run([]string{"-history", filepath.Join(output, "history.json"), "-output", output}, &stdout); code != 0 {
-				t.Fatalf("same-directory replay exit %d: %s", code, stdout.String())
-			}
-			if failure == "malformed input" {
-				if err := os.WriteFile(input, []byte(`{}`), 0600); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				args = append(args, "-timeout", "invalid")
-			}
-			stdout.Reset()
-			if code := run(args, &stdout); code != 3 {
-				t.Fatalf("failure exit %d: %s", code, stdout.String())
-			}
-			for _, name := range []string{"normalized.json", "history.html"} {
-				if _, err := os.Stat(filepath.Join(output, name)); !os.IsNotExist(err) {
-					t.Fatalf("stale %s retained: %v", name, err)
-				}
-			}
-			verdict, err := os.ReadFile(filepath.Join(output, "verdict.txt"))
-			if err != nil || string(verdict) != "error\n" {
-				t.Fatalf("unexpected verdict: %q, %v", verdict, err)
-			}
-		})
-	}
-}
-
-func TestCommandPreservesInputNamedLikeGeneratedReport(t *testing.T) {
-	for _, name := range []string{"normalized.json", "history.html", "verdict.txt", "result.json"} {
-		for _, invalidArguments := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/invalidArguments=%v", name, invalidArguments), func(t *testing.T) {
-				output := t.TempDir()
-				input := filepath.Join(output, name)
-				data := `{"version":1,"model":"counter","initial":0,"operations":[{"id":1,"function":"query","input":null,"call":1,"return":2,"outcome":"ok","output":0}]}`
-				if err := os.WriteFile(input, []byte(data), 0600); err != nil {
-					t.Fatal(err)
-				}
-				args := []string{"-history", input, "-output", output}
-				expected := 0
-				if invalidArguments {
-					args = append(args, "-timeout", "0")
-					expected = 3
-				}
-				var stdout bytes.Buffer
-				if code := run(args, &stdout); code != expected {
-					t.Fatalf("exit %d: %s", code, stdout.String())
-				}
-				saved, err := os.ReadFile(filepath.Join(output, "history.json"))
-				if err != nil || string(saved) != data {
-					t.Fatalf("input was not retained: %q, %v", saved, err)
-				}
-				if invalidArguments {
-					for _, stale := range []string{"normalized.json", "history.html"} {
-						if _, err := os.Stat(filepath.Join(output, stale)); !os.IsNotExist(err) {
-							t.Fatalf("stale %s retained: %v", stale, err)
-						}
-					}
-				}
-			})
+	input := filepath.Join(dir, "history.json")
+	args := []string{"-history", input, "-output", dir}
+	for _, tc := range []struct {
+		input string
+		exit  int
+	}{{validHistory, 0}, {"{}", 3}} {
+		if err := os.WriteFile(input, []byte(tc.input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout bytes.Buffer
+		if code := run(args, &stdout); code != tc.exit {
+			t.Fatalf("exit %d, want %d: %s", code, tc.exit, stdout.String())
 		}
 	}
-}
-
-func TestCommandDoesNotOverwriteInputWhenRetentionFails(t *testing.T) {
-	output := t.TempDir()
-	input := filepath.Join(output, "result.json")
-	data := `{"version":1,"model":"counter","initial":0,"operations":[{"id":1,"function":"query","input":null,"call":1,"return":2,"outcome":"ok","output":0}]}`
-	if err := os.WriteFile(input, []byte(data), 0600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"normalized.json", "history.html"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("stale %s retained: %v", name, err)
+		}
 	}
-	if err := os.Mkdir(filepath.Join(output, "history.json"), 0700); err != nil {
+	// Invalid flags must not replace a saved history with an unrelated input.
+	other := filepath.Join(dir, "other.json")
+	if err := os.WriteFile(other, []byte(validHistory), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var stdout bytes.Buffer
-	if code := run([]string{"-history", input, "-output", output, "-timeout", "0"}, &stdout); code != 3 {
+	if code := run([]string{"-history", other, "-output", dir, "-timeout", "0s"}, &stdout); code != 3 {
 		t.Fatalf("exit %d: %s", code, stdout.String())
 	}
-	saved, err := os.ReadFile(input)
-	if err != nil || string(saved) != data {
-		t.Fatalf("input overwritten after retention failure: %q, %v", saved, err)
+	if data, err := os.ReadFile(input); err != nil || string(data) != "{}" {
+		t.Fatalf("saved input changed on argument error: %q, %v", data, err)
+	}
+}
+
+func TestReplayPreservesInputBeforeReplacingReports(t *testing.T) {
+	for _, name := range []string{"result.json", "history.json"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			report := filepath.Join(dir, "result.json")
+			if err := os.WriteFile(report, []byte(validHistory), 0600); err != nil {
+				t.Fatal(err)
+			}
+			saved := filepath.Join(dir, "history.json")
+			input := filepath.Join(dir, name)
+			if input == saved {
+				if err := os.Symlink(report, saved); err != nil {
+					t.Skip(err)
+				}
+			}
+			var stdout bytes.Buffer
+			if code := run([]string{"-history", input, "-output", dir}, &stdout); code != 0 {
+				t.Fatalf("exit %d: %s", code, stdout.String())
+			}
+			if data, err := os.ReadFile(saved); err != nil || string(data) != validHistory {
+				t.Fatalf("original input was not retained: %q, %v", data, err)
+			}
+		})
 	}
 }

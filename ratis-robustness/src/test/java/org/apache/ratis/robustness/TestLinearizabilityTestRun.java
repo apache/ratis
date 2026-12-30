@@ -202,8 +202,7 @@ public class TestLinearizabilityTestRun {
   @EnabledOnOs({OS.LINUX, OS.MAC})
   public void testInconclusiveHistoryFailsWithReportsRetained() throws Exception {
     final Path executable = directory.resolve("inconclusive-checker");
-    final String result = "{\"version\":1,\"checker\":\"porcupine/v1.3.1\",\"model\":\"counter\","
-        + "\"result\":\"inconclusive\",\"operations\":1,\"unknown\":0,\"durationNanos\":0}";
+    final String result = "{\"version\":1,\"checker\":\"porcupine/v9.9.9\",\"result\":\"inconclusive\"}";
     final String script = "#!/bin/sh\ncd \"$4\" || exit 3\nprintf inconclusive > verdict.txt\n"
         + "printf '%s' '" + result + "' > result.json\nprintf '[{}]' > normalized.json\nprintf HTML > history.html\n"
         + "exit 2\n";

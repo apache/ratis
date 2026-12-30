@@ -108,25 +108,25 @@ public class TestLinearizabilityChecker {
     assertTrue(exception.getMessage().contains("exit 3"), exception.toString());
     assertTrue(Files.exists(directory.resolve("checker-stdout.json")));
   }
+
   @Test
   @EnabledOnOs({OS.LINUX, OS.MAC})
-  public void testResultModelIsComparedToHistoryWithoutKnownModelList() throws Exception {
-    Files.write(directory.resolve("history.json"), "{\"version\":1,\"model\":\"array\"}".getBytes(StandardCharsets.UTF_8));
+  public void testResultContractIsIndependentOfPorcupineVersion() throws Exception {
     final Path executable = directory.resolve("fake-checker");
-    for (String model : new String[]{"array", "wrong-model"}) {
-      final String result = "{\"version\":1,\"checker\":\"porcupine/v1.3.1\",\"model\":\"" + model
-          + "\",\"result\":\"valid\",\"operations\":1,\"unknown\":0,\"durationNanos\":0}";
-      final String script = "#!/bin/sh\ncd \"$4\" || exit 3\nprintf valid > verdict.txt\n"
-          + "printf '%s' '" + result + "' > result.json\nprintf '[{}]' > normalized.json\nprintf HTML > history.html\n";
-      Files.write(executable, script.getBytes(StandardCharsets.UTF_8));
-      assertTrue(executable.toFile().setExecutable(true));
-      final LinearizabilityChecker checker = new LinearizabilityChecker(executable, 1000);
-      if ("array".equals(model)) {
-        assertEquals(LinearizabilityChecker.Verdict.VALID, checker.check(directory));
-      } else {
-        assertThrows(IOException.class, () -> checker.check(directory));
-      }
+    final String script = "#!/bin/sh\ncd \"$4\" || exit 3\nprintf valid > verdict.txt\n"
+        + "cp response.json result.json\nprintf '[]' > normalized.json\nprintf HTML > history.html\n";
+    Files.write(executable, script.getBytes(StandardCharsets.UTF_8));
+    assertTrue(executable.toFile().setExecutable(true));
+    final LinearizabilityChecker checker = new LinearizabilityChecker(executable, 1000);
+    final Path response = directory.resolve("response.json");
+    final String valid = "{\"version\":1,\"checker\":\"porcupine/v9.9.9\",\"result\":\"valid\"}";
+    Files.write(response, valid.getBytes(StandardCharsets.UTF_8));
+    assertEquals(LinearizabilityChecker.Verdict.VALID, checker.check(directory));
+
+    for (String invalid : new String[]{valid.replace(":1", ":2"), valid.replace("porcupine", "other"),
+        valid.replace("valid", "invalid"), valid.replace("}", ",\"error\":\"failed\"}")}) {
+      Files.write(response, invalid.getBytes(StandardCharsets.UTF_8));
+      assertThrows(IOException.class, () -> checker.check(directory), invalid);
     }
   }
-
 }

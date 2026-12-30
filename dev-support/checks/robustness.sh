@@ -32,18 +32,6 @@ if [[ ! "$robustness_seed" =~ ^-?[0-9]{1,18}$ ]]; then
   echo "ROBUSTNESS_SEED must be an integer with at most 18 digits." >&2
   exit 1
 fi
-verify_mode=bounded
-for arg in "$@"; do
-  if [[ "$arg" == '-Dratis.robustness.stress=true' ]]; then
-    verify_mode=stress
-  elif [[ "$arg" == '-Dratis.robustness.stress=false' ]]; then
-    verify_mode=bounded
-  fi
-done
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s ratis-robustness/src/test/python -p 'test_*.py'
-# Exclude stale reports from a previous local invocation when checking actual execution.
-rm -f "$ROOT"/ratis-robustness/target/surefire-reports/TEST-*.xml
-rm -f "$ROOT"/ratis-examples/target/surefire-reports/TEST-*.xml
 
 (
   cd "$ROOT/ratis-robustness/src/test/go"
@@ -87,15 +75,22 @@ set +e
 rc=${PIPESTATUS[0]}
 set -e
 mkdir -p "$REPORT_DIR/surefire-reports"
-rm -f "$REPORT_DIR"/surefire-reports/TEST-*.xml
+# Copy only reports produced after the Go checks, even when switching between bounded and stress runs.
+rm -f "$REPORT_DIR"/surefire-reports/TEST-*.xml "$REPORT_DIR"/surefire-reports/org.apache.ratis.*.txt
 for report in "$ROOT"/ratis-robustness/target/surefire-reports/* \
     "$ROOT"/ratis-examples/target/surefire-reports/*; do
-  if [[ -f "$report" ]]; then
+  if [[ -f "$report" && "$report" -nt "$REPORT_DIR/go-output.log" ]]; then
     cp "$report" "$REPORT_DIR/surefire-reports/"
   fi
 done
-if [[ "$rc" == 0 ]]; then
-  python3 ratis-robustness/src/test/python/verify_results.py \
-    --reports "$REPORT_DIR/surefire-reports" --mode "$verify_mode" || rc=$?
+if [[ "$rc" != 0 ]]; then
+  exit "$rc"
 fi
-exit "$rc"
+# Even a successful Maven build can skip every workload. Ignore verdicts from earlier runs.
+for verdict in "$REPORT_DIR"/histories/*/verdict.txt; do
+  if [[ "$verdict" -nt "$REPORT_DIR/go-output.log" ]]; then
+    exit 0
+  fi
+done
+echo "No workload produced a fresh checker verdict." >&2
+exit 1

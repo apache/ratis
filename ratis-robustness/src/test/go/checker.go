@@ -28,8 +28,12 @@ import (
 // checkHistory prepares the operations for Porcupine and writes its annotated HTML report.
 // The caller handles errors and publishes the final result.
 func checkHistory(opts options, result *Result) error {
-	history, err := loadHistory(opts.history, opts.output)
+	data, err := saveHistory(opts.history, opts.output)
 	if err != nil {
+		return err
+	}
+	var history History
+	if err := decodeJSON(data, &history); err != nil {
 		return err
 	}
 	model, operations, err := history.normalize()

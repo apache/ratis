@@ -58,6 +58,7 @@ public final class GrpcFaultInjection implements GrpcServices.Customizer, Server
     this.history = history;
   }
 
+  /** Close the stream after a successful write. All outstanding requests on that stream may be retried. */
   public CompletableFuture<ClientId> loseNextWriteReply() {
     return arm(Mode.LOSE_REPLY, 0);
   }
@@ -66,6 +67,7 @@ public final class GrpcFaultInjection implements GrpcServices.Customizer, Server
     return arm(Mode.DELAY_REQUEST, millis);
   }
 
+  /** Delay a write reply and any later replies on the same ordered stream. */
   public CompletableFuture<ClientId> delayNextReply(int millis) {
     return arm(Mode.DELAY_REPLY, millis);
   }
@@ -95,6 +97,7 @@ public final class GrpcFaultInjection implements GrpcServices.Customizer, Server
       return;
     }
     try {
+      // For replies, sendMessage holds the stream lock throughout the delay to preserve reply order.
       Thread.sleep(fault.delayMillis);
       fault.injected.complete(client);
     } catch (InterruptedException e) {

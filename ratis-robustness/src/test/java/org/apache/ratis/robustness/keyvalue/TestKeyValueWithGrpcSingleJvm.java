@@ -46,6 +46,7 @@ import org.apache.ratis.server.impl.BlockRequestHandlingInjection;
 import org.apache.ratis.server.impl.MiniRaftCluster;
 import org.apache.ratis.statemachine.StateMachine;
 import org.apache.ratis.util.JavaUtils;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -130,6 +131,7 @@ public class TestKeyValueWithGrpcSingleJvm extends BaseTest {
     run(type, lease, keys, false, 0);
   }
 
+  @Tag("stress")
   @ParameterizedTest(name = "round={0}, {1}, lease={2}")
   @MethodSource("campaignModes")
   public void testCampaign(int round, Type type, boolean lease) throws Exception {

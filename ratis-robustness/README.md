@@ -24,7 +24,6 @@ The robustness suite records concurrent public `RaftClient` calls and checks the
 
 - `src/test/java`: workloads, client history recording, fault injection, process orchestration and Java-to-checker bridge.
 - `src/test/go`: independently runnable Porcupine checker, sequential models and replay tests.
-- `src/test/python`: required-execution result guard and its tests.
 
 Shared Java helpers and their tests live in `org.apache.ratis.robustness`. `LinearizabilityTestRun` owns common run setup, history saving and checker invocation. Application adapters and workloads live in its `counter` and `keyvalue` packages. The counter package also contains the process-cluster helpers, which currently run the counter application.
 
@@ -32,7 +31,7 @@ The counter and versioned key-value store examples, including their focused sema
 
 ## Run
 
-Run the bounded suite from the repository root with Java, Maven, Python 3 and Go 1.20 or newer. For a longer run, see [Stress runs](#stress-runs).
+Run the bounded suite from the repository root with Java, Maven and Go 1.20 or newer. For a longer run, see [Stress runs](#stress-runs).
 
 ```bash
 dev-support/checks/robustness.sh
@@ -55,7 +54,7 @@ go -C ratis-robustness/src/test/go build -o "$PWD/target/robustness/linearizabil
 mvn -pl ratis-robustness -am -Probustness-tests test
 ```
 
-`ratis.robustness.checker` overrides the executable, `ratis.robustness.reports` overrides the histories directory, and `ratis.robustness.checker.timeout.ms` selects a checker budget between 1 ms and 10 minutes (default 10 seconds). The Java adapter defaults the Go subprocess's `GOMEMLIMIT` to a 256 MiB garbage-collector memory target; an existing environment setting takes precedence. This is a soft target, alongside the input and time limits. The profile selects only robustness and adapter tests, also when building upstream modules with `-am`. Normal test profiles do not enable cluster robustness tests.
+`ratis.robustness.checker` overrides the executable, `ratis.robustness.reports` overrides the histories directory, and `ratis.robustness.checker.timeout.ms` selects a checker budget between 1 ms and 10 minutes (default 10 seconds). The Java adapter defaults the Go subprocess's `GOMEMLIMIT` to a 256 MiB garbage-collector memory target; an existing environment setting takes precedence. This is a soft target, alongside the input and time limits. With `-am`, the profile runs the robustness suite and the key-value example tests in `ratis-examples`. Normal test profiles do not enable cluster robustness tests.
 
 ## Coverage
 
@@ -77,7 +76,7 @@ The counter starts at zero. `increment` returns the new value and `query` return
 
 The 12 concurrent key-value configurations cover one shared key and eight independent keys across every read-index/lease combination. Every case includes a deterministic `A → B → A` sequence that rejects an earlier version, plus concurrent worker reads, puts and both accepted and rejected CAS operations. All response fields are checked. Independent keys are partitioned by Porcupine; the single counter is never partitioned.
 
-Six bounded key-value campaigns combine repeated follower isolation, quorum loss, client request/reply delays, lost write replies and leader snapshot/restart. The test-only gRPC customizer preserves ordered-stream semantics: a lost reply closes the stream after execution, exercising retry/deduplication. Each injected RPC fault must affect a worker before recovery begins. Quorum loss must also produce an uncertain worker write. Every outage is healed, followed by a required successful write and reads of every workload key through every peer before waiting workers resume. Progress is checked again after the workers finish each cycle. Workers retain uncertain operations and wait for healing after an uncertain result during an outage, bounding ambiguity without discarding calls. Each configuration starts a fresh cluster; one complete history spans all its fault/recovery cycles.
+Six bounded key-value campaigns combine repeated follower isolation, quorum loss, client request/reply delays, lost write replies and leader snapshot/restart. The gRPC faults affect the entire ordered stream. Losing a successful write reply closes the stream after execution, so the client may retry other outstanding requests on that stream. Delaying a reply holds up later replies on the same stream to preserve their order. Each injected RPC fault must affect a worker before recovery begins. Quorum loss must also produce an uncertain worker write. Every outage is healed, followed by a required successful write and reads of every workload key through every peer before waiting workers resume. Progress is checked again after the workers finish each cycle. Workers retain uncertain operations and wait for healing after an uncertain result during an outage, bounding ambiguity without discarding calls. Each configuration starts a fresh cluster; one complete history spans all its fault/recovery cycles.
 
 Ratis application messages are opaque, so other application contracts need their own model and workload. This suite checks observed finite executions, not every possible execution or every possible user state machine. It does not assert availability during loss of quorum, simulate disk corruption, or implement etcd's application-specific transaction/watch API checks.
 
@@ -108,7 +107,7 @@ target/robustness/linearizability-checker \
   -output target/robustness/recheck -timeout 10s
 ```
 
-Exit codes are `0` valid, `1` invalid, `2` inconclusive, and `3` malformed input/tool/report error. Open the generated `history.html` in a browser. Partial linearizations are diagnostic paths, not a promised smallest counterexample. Java validates the structured result and its agreement with the exit code before accepting it.
+Exit codes are `0` valid, `1` invalid, `2` inconclusive, and `3` malformed input/tool/report error. Open the generated `history.html` in a browser. Partial linearizations are diagnostic paths, not a promised smallest counterexample. Java checks that the reports exist, that the result uses schema version 1 and identifies Porcupine, and that the verdict agrees with the exit code. Go validates the history and model. The checker reports the Porcupine version linked into the executable, or `porcupine/unknown` if the build has no version information, as with a local module replacement.
 
 The Go command replaces earlier generated reports when an output directory is reused, including when input or arguments are invalid. It preserves the saved input and unrelated files, so `history.json` can be replayed into its existing directory. If the input uses a generated report filename, the command saves it as `history.json` before replacing reports. If that save fails, it reports the error on stdout without changing the other report files. Java also clears earlier reports before launching the subprocess in case it fails before reaching Go's report preparation.
 
@@ -149,24 +148,21 @@ Run the stress suite from the repository root.
 dev-support/checks/robustness.sh -Dratis.robustness.stress=true
 ```
 
-Key-value workload controls are `ratis.robustness.workers` (2–20), `ratis.robustness.operations` (10–300), `ratis.robustness.cycles` (campaign fault cycles, 3–12), and `ratis.robustness.rounds` (1–5). Provide at least four operations per cycle. The seed controls workload and fault choices; execution timing remains nondeterministic. The normal counter/process suites keep their existing three workers. The runner verifies nonzero execution of the designated robustness and key-value example Java suites and removes stale JUnit XML before invoking Maven, then validates the collected reports; use Maven directly for focused development selections.
+Key-value workload controls are `ratis.robustness.workers` (2–20), `ratis.robustness.operations` (10–300), `ratis.robustness.cycles` (campaign fault cycles, 3–12), and `ratis.robustness.rounds` (1–5). Provide at least four operations per cycle. The seed controls workload and fault choices; execution timing remains nondeterministic. The normal counter/process suites keep their existing three workers.
 
 ## Development
 
-The `<test>` property in the root Maven profiles selects the required suites. Bounded runs use `robustness-tests` and stress runs use `robustness-stress`. The Python execution check reads that same selection, so adding a required suite only requires updating Maven. Use fully qualified class names, optionally followed by `#method` or `#method+method`; a class without a method filter runs all its test methods. The verifier rejects missing reports, omitted selected methods, and skipped or unsuccessful cases.
+Surefire automatically discovers tests in `org.apache.ratis.robustness`, `org.apache.ratis.examples.keyvalue` and their subpackages. The bounded run includes all of them. The `robustness-stress` profile selects only tests tagged with `@Tag("stress")`. Use Maven's `-Dtest=ClassName#methodName` for a focused run.
+
+Surefire fails an empty selection in `ratis-robustness`. The runner also requires a fresh checker verdict from at least one workload. This catches runs that skip all workloads, including builds with `-DskipTests`. Use Maven directly for unit tests that do not produce workload histories.
+
+Run the Go tests from the repository root.
 
 ```bash
-cd ratis-robustness/src/test/go
-go test -race ./...
+go -C ratis-robustness/src/test/go test -race ./...
 ```
 
-Run the Python verifier tests from the repository root:
-
-```bash
-python3 -m unittest discover -s ratis-robustness/src/test/python -p 'test_*.py'
-```
-
-The adapter corpus includes ABA rejection/acceptance, incorrect register versions and CAS rejection payloads, independent keys, legal overlaps, stale reads, contradictory read ordering, duplicate increment results, pending/uncertain writes, execution after caller timeout, definitely failed writes, malformed inputs, reporting failures and checker cancellation. Java tests cover completion ordering, pending calls, cancellation with late replies, metadata escaping, malformed successful payloads, tool errors, invalid histories and replay. Python verifier tests cover missing suites and methods, skipped or unsuccessful cases, malformed reports, and changes to Maven test selection.
+The adapter corpus includes ABA rejection/acceptance, incorrect register versions and CAS rejection payloads, independent keys, legal overlaps, stale reads, contradictory read ordering, duplicate increment results, pending/uncertain writes, execution after caller timeout, definitely failed writes, malformed inputs, reporting failures and checker cancellation. Java tests cover completion ordering, pending calls, cancellation with late replies, metadata escaping, malformed successful payloads, tool errors, invalid histories and replay.
 
 ## Adding a state machine and model
 
@@ -208,7 +204,7 @@ Record reads and writes across all workers in that history. Preserve uncertain c
 
 Start with concurrent operations without injected faults, then add relevant faults and recovery checks. Cover `COMMIT_INDEX`, `APPLIED_INDEX` and `REPLIED_INDEX`, with leader leases enabled and disabled, when testing linearizable reads. Follow the existing tests for seed and report-directory properties, recording faults, and cleanup.
 
-### 6. Run locally and add the tests to the Maven profiles
+### 6. Run locally
 
 From the repository root, test the Go code and build the checker:
 
@@ -225,6 +221,6 @@ mvn -pl ratis-robustness -am -Probustness-tests \
   -Dtest=TestYourStateMachineWithGrpc test
 ```
 
-Add required Java suites or methods to the `robustness-tests` profile's `<test>` property in the [root POM](../pom.xml). If the workload should also run in stress mode, add its selection to `robustness-stress`, which replaces the bounded selection. The Python verifier reads these selections; it needs no application-specific list. Document any new settings and coverage here.
+New tests under `org.apache.ratis.robustness` are included automatically. Add `@Tag("stress")` to a method or class to run it in stress mode as well. Document any new settings and coverage here.
 
 Run `dev-support/checks/robustness.sh` to verify the complete required suite. Use the [offline replay command](#reports-and-offline-replay) with a saved `history.json` to investigate a failure without restarting the cluster.

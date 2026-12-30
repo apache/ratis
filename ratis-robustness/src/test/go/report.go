@@ -23,39 +23,23 @@ import (
 	"path/filepath"
 )
 
-// prepareReports preserves colliding input before replacing generated reports.
-// If preserving input fails, only stdout may report the error; file publication could overwrite the input.
-func prepareReports(opts options) (options, error) {
+// Save an input that aliases a report before clearing stale files. If the copy fails,
+// report only on stdout so even an error verdict cannot overwrite the input.
+func prepareReports(opts *options) error {
 	if opts.output == "" {
-		return opts, nil
+		return nil
 	}
 	if err := os.MkdirAll(opts.output, 0755); err != nil {
-		return opts, err
+		return err
 	}
-	names := []string{"normalized.json", "history.html", "verdict.txt", "result.json"}
-	inputPath, err := filepath.Abs(opts.history)
-	if err != nil {
-		opts.output = ""
-		return opts, err
-	}
-	inputInfo, _ := os.Stat(opts.history)
+	names := []string{"verdict.txt", "result.json", "normalized.json", "history.html"}
+	input, _ := os.Stat(opts.history)
 	for _, name := range names {
-		path := filepath.Join(opts.output, name)
-		absolute, err := filepath.Abs(path)
-		if err != nil {
-			opts.output = ""
-			return opts, err
-		}
-		info, _ := os.Stat(path)
-		if (opts.history != "" && absolute == inputPath) ||
-			(inputInfo != nil && info != nil && os.SameFile(inputInfo, info)) {
-			data, err := readHistoryFile(opts.history)
-			if err == nil {
-				err = writeHistory(opts.output, data)
-			}
-			if err != nil {
+		info, _ := os.Stat(filepath.Join(opts.output, name))
+		if os.SameFile(input, info) {
+			if _, err := saveHistory(opts.history, opts.output); err != nil {
 				opts.output = ""
-				return opts, err
+				return err
 			}
 			opts.history = filepath.Join(opts.output, "history.json")
 			break
@@ -63,21 +47,14 @@ func prepareReports(opts options) (options, error) {
 	}
 	for _, name := range names {
 		path := filepath.Join(opts.output, name)
-		info, err := os.Lstat(path)
-		if os.IsNotExist(err) {
-			continue
+		if info, err := os.Lstat(path); err == nil && info.IsDir() {
+			return fmt.Errorf("generated report path is a directory: %s", path)
 		}
-		if err != nil {
-			return opts, err
-		}
-		if info.IsDir() {
-			return opts, fmt.Errorf("generated report path is a directory: %s", path)
-		}
-		if err := os.Remove(path); err != nil {
-			return opts, err
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
 		}
 	}
-	return opts, nil
+	return nil
 }
 
 type Result struct {
@@ -102,17 +79,13 @@ func (r *Result) setError(err error) {
 // A report failure overrides the checker's verdict.
 func (r *Result) write(output string, stdout io.Writer) int {
 	if output != "" {
-		if err := os.MkdirAll(output, 0755); err != nil {
+		// Write the verdict first so a failure is included in the saved JSON.
+		verdict := filepath.Join(output, "verdict.txt")
+		r.setError(os.WriteFile(verdict, []byte(r.Result+"\n"), 0644))
+		data, _ := json.MarshalIndent(r, "", "  ")
+		if err := os.WriteFile(filepath.Join(output, "result.json"), append(data, '\n'), 0644); err != nil {
 			r.setError(err)
-		} else {
-			// Write the verdict first so a failure is included in the saved JSON.
-			r.setError(os.WriteFile(filepath.Join(output, "verdict.txt"), []byte(r.Result+"\n"), 0644))
-			data, _ := json.MarshalIndent(r, "", "  ")
-			r.setError(os.WriteFile(filepath.Join(output, "result.json"), append(data, '\n'), 0644))
-			if r.Result == "error" {
-				// Best effort: report failure must not leave a valid verdict behind.
-				_ = os.WriteFile(filepath.Join(output, "verdict.txt"), []byte("error\n"), 0644)
-			}
+			_ = os.WriteFile(verdict, []byte("error\n"), 0644)
 		}
 	}
 	if err := json.NewEncoder(stdout).Encode(r); err != nil {

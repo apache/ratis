@@ -1041,23 +1041,6 @@
       <properties>
         <ratis.robustness.checker>${maven.multiModuleProjectDirectory}/target/robustness/linearizability-checker</ratis.robustness.checker>
         <ratis.robustness.reports>${maven.multiModuleProjectDirectory}/target/robustness/histories</ratis.robustness.reports>
-        <!-- Surefire and the Python execution check share this selection. -->
-        <test>
-          org.apache.ratis.robustness.TestClientHistory,
-          org.apache.ratis.robustness.TestCleanup,
-          org.apache.ratis.robustness.counter.TestCounterHistoryAdapter,
-          org.apache.ratis.robustness.counter.TestServerArguments,
-          org.apache.ratis.robustness.keyvalue.TestKeyValueHistoryAdapter,
-          org.apache.ratis.robustness.TestLinearizabilityTestRun,
-          org.apache.ratis.examples.keyvalue.TestKeyValueClient,
-          org.apache.ratis.examples.keyvalue.TestKeyValueStateMachine,
-          org.apache.ratis.examples.keyvalue.TestKeyValueSnapshots,
-          org.apache.ratis.robustness.keyvalue.TestKeyValueWithGrpcSingleJvm#testConcurrentOperations+testCampaign,
-          org.apache.ratis.robustness.TestGrpcFaultInjection,
-          org.apache.ratis.robustness.TestLinearizabilityChecker,
-          org.apache.ratis.robustness.counter.TestCounterWithGrpcSingleJvm,
-          org.apache.ratis.robustness.counter.TestCounterWithGrpcMultiJvm
-        </test>
       </properties>
       <build>
         <plugins>
@@ -1065,6 +1048,12 @@
             <groupId>org.apache.maven.plugins</groupId>
             <artifactId>maven-surefire-plugin</artifactId>
             <configuration>
+              <!-- Limit -am to the workloads and their example tests. -->
+              <includes>
+                <include>org.apache.ratis.robustness.**</include>
+                <include>org.apache.ratis.examples.keyvalue.**</include>
+              </includes>
+              <groups>${ratis.robustness.groups}</groups>
               <systemPropertyVariables>
                 <ratis.robustness.enabled>true</ratis.robustness.enabled>
                 <ratis.robustness.checker>${ratis.robustness.checker}</ratis.robustness.checker>
@@ -1084,7 +1073,7 @@
         </property>
       </activation>
       <properties>
-        <test>org.apache.ratis.robustness.keyvalue.TestKeyValueWithGrpcSingleJvm#testCampaign</test>
+        <ratis.robustness.groups>stress</ratis.robustness.groups>
       </properties>
     </profile>
     <profile>

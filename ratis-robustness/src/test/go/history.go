@@ -16,7 +16,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -63,66 +62,41 @@ type Fault struct {
 	ElapsedNanos *int64 `json:"elapsedNanos,omitempty"`
 }
 
-// readHistoryFile bounds input size before any report files can replace it.
-func readHistoryFile(path string) ([]byte, error) {
+// Save the input before decoding it, even if it is malformed or named after a generated report.
+func saveHistory(path, output string) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(file, 16*1024*1024+1))
-	closeErr := file.Close()
+	defer file.Close()
+	const limit = 16 << 20
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err
 	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-	if len(data) > 16*1024*1024 {
+	if len(data) > limit {
 		return nil, fmt.Errorf("history exceeds 16 MiB")
 	}
-	return data, nil
-}
 
-// writeHistory replaces the saved input atomically, including when it aliases an earlier generated report.
-func writeHistory(output string, data []byte) error {
-	file, err := os.CreateTemp(output, ".history-*")
+	saved := filepath.Join(output, "history.json")
+	// A symlink can point to a report that is about to be removed.
+	if info, err := os.Lstat(saved); path == saved && err == nil && info.Mode().IsRegular() {
+		return data, nil
+	}
+	// Replace a previous copy only after the new history has been written successfully.
+	tmp, err := os.CreateTemp(output, ".history-*")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer os.Remove(file.Name())
-	_, writeError := file.Write(data)
-	closeError := file.Close()
-	if writeError != nil {
-		return writeError
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
 	}
-	if closeError != nil {
-		return closeError
-	}
-	return os.Rename(file.Name(), filepath.Join(output, "history.json"))
-}
-
-// loadHistory saves the original input before decoding it so malformed histories remain available for replay.
-func loadHistory(path, output string) (History, error) {
-	data, err := readHistoryFile(path)
 	if err != nil {
-		return History{}, err
+		return nil, err
 	}
-	if err := os.MkdirAll(output, 0755); err != nil {
-		return History{}, err
-	}
-	if err := writeHistory(output, data); err != nil {
-		return History{}, err
-	}
-	var history History
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&history); err != nil {
-		return History{}, err
-	}
-	if err := decoder.Decode(new(interface{})); err != io.EOF {
-		return History{}, fmt.Errorf("expected exactly one history JSON object")
-	}
-	return history, nil
+	return data, os.Rename(tmp.Name(), saved)
 }
 
 func (h History) normalize() (porcupine.Model, []porcupine.Operation, error) {

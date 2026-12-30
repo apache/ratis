@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"time"
 )
 
@@ -51,15 +52,32 @@ func parseOptions(args []string) (options, error) {
 	return opts, nil
 }
 
+// Report the version linked into this binary, including a module replacement when present.
+func porcupineVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "unknown"
+	}
+	for _, dep := range info.Deps {
+		if dep.Path != "github.com/anishathalye/porcupine" {
+			continue
+		}
+		if dep.Replace != nil {
+			dep = dep.Replace
+		}
+		if dep.Version != "" && dep.Version != "(devel)" {
+			return dep.Version
+		}
+	}
+	return "unknown"
+}
+
 func run(args []string, stdout io.Writer) int {
 	opts, err := parseOptions(args)
-	result := Result{Version: 1, Checker: "porcupine/v1.3.1", Result: "error"}
-	prepared, preparationError := prepareReports(opts)
-	opts = prepared
-	if preparationError != nil {
-		err = preparationError
-	}
-	if err == nil {
+	result := Result{Version: 1, Checker: "porcupine/" + porcupineVersion(), Result: "error"}
+	if prepareErr := prepareReports(&opts); prepareErr != nil {
+		err = prepareErr
+	} else if err == nil {
 		err = checkHistory(opts, &result)
 	}
 	result.setError(err)
