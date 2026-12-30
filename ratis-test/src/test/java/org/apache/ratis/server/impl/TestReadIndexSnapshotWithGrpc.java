@@ -233,6 +233,8 @@ public class TestReadIndexSnapshotWithGrpc extends BaseTest implements MiniRaftC
           firstState.snapshotRestored.get(10, TimeUnit.SECONDS);
           assertEquals(1, firstState.getContent().length);
           if (completion == QueryCompletion.DURING_RELOAD) {
+            assertEquals(snapshotIndex, first.getState().getLatestInstalledSnapshotIndex());
+            assertTrue(first.getState().getSubmittedApplyIndex() < snapshotIndex);
             assertTrue(first.getState().getLastAppliedIndex() < snapshotIndex);
           } else {
             JavaUtils.attempt(() -> assertEquals(snapshotIndex, first.getState().getLastAppliedIndex()),

@@ -252,8 +252,6 @@ class StateMachineUpdater implements Runnable {
   private void reload() throws IOException {
     Preconditions.assertTrue(stateMachine.getLifeCycleState() == LifeCycle.State.PAUSED);
 
-    // An in-flight query may see the restored state before reinitialize() returns.
-    submittedApplyIndex.updateToMax(server.getState().getLatestInstalledSnapshotIndex(), infoIndexChange);
     stateMachine.reinitialize();
 
     final SnapshotInfo snapshot = stateMachine.getLatestSnapshot();
