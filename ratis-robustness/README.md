@@ -32,7 +32,7 @@ The counter and versioned key-value store examples, including their focused sema
 
 ## Run
 
-From the repository root, with Java, Maven, Python 3 and Go 1.20 or newer available:
+Run the bounded suite from the repository root with Java, Maven, Python 3 and Go 1.20 or newer. For a longer run, see [Stress runs](#stress-runs).
 
 ```bash
 dev-support/checks/robustness.sh
@@ -55,7 +55,7 @@ go -C ratis-robustness/src/test/go build -o "$PWD/target/robustness/linearizabil
 mvn -pl ratis-robustness -am -Probustness-tests test
 ```
 
-`ratis.robustness.checker` overrides the executable, `ratis.robustness.reports` overrides the histories directory, and `ratis.robustness.checker.timeout.ms` selects a checker budget between 1 ms and 10 minutes (default 10 seconds). The Java adapter defaults the Go subprocess's `GOMEMLIMIT` to a 256 MiB garbage-collector memory target; an existing environment setting takes precedence. This is a soft target, alongside the input and time limits. The profile selects only robustness and adapter tests, also when building upstream modules with `-am`. Normal test profiles do not enable cluster robustness tests. The dedicated CI workflow runs the bounded suite on pull-request updates and pushes to every branch, with documentation-only changes skipped. Manual dispatch is also available. It uses the recorded GitHub run ID as the default workload seed.
+`ratis.robustness.checker` overrides the executable, `ratis.robustness.reports` overrides the histories directory, and `ratis.robustness.checker.timeout.ms` selects a checker budget between 1 ms and 10 minutes (default 10 seconds). The Java adapter defaults the Go subprocess's `GOMEMLIMIT` to a 256 MiB garbage-collector memory target; an existing environment setting takes precedence. This is a soft target, alongside the input and time limits. The profile selects only robustness and adapter tests, also when building upstream modules with `-am`. Normal test profiles do not enable cluster robustness tests.
 
 ## Coverage
 
@@ -139,17 +139,11 @@ The recorder marks a rejected read (`ReadException` or `ReadIndexException`) as 
 
 A timeout does not establish that a write failed to commit or stopped executing. Normalization extends unknown operations through the observation boundary and the model permits either no effect or one application. An uncertain CAS can update only when its expected version matches; its precondition is never bypassed. The actual timeout event remains in the original history. Do not drop uncertain writes, truncate their execution interval at timeout, or reinterpret checker timeout as success. Do not merge ordinal indices or `System.nanoTime()` values from unrelated recorders/JVMs. Do not partition this single counter by client, peer, term or arbitrary time window.
 
-## CI and longer stress runs
+## Stress runs
 
-The [robustness workflow](../.github/workflows/robustness.yaml) uses one runner per run. Bounded checks have a 10-minute job timeout and run on PR updates and pushes to every branch; superseded PR runs are canceled. A push to a branch with an open PR can trigger both checks. Normal workflow path filters still skip documentation-only changes.
+The stress suite runs three rounds of key-value fault campaigns across all read-index types with leader leases enabled and disabled. Each history uses ten workers, sixty operations per worker, eight keys and six fault cycles by default. An invalid or inconclusive verdict fails the test.
 
-Stress checks run only when requested manually. In GitHub Actions, select the `robustness` workflow, choose **Run workflow**, and set `mode` to `stress`. There are no scheduled stress runs.
-
-Manual dispatch accepts `mode` (`bounded` or `stress`), an optional branch/tag/commit `ref`, and an optional integer `seed` (at most 18 digits). An empty ref uses the selected workflow revision; an empty seed uses the workflow run ID. The requested revision must contain this test harness: missing, skipped, or unmatched Java suites cannot pass as a successful check.
-
-Robustness report artifacts are retained for seven days. Stress runs have a 30-minute job timeout and share a concurrency group so they cannot overlap. They run a fixed bounded number of fresh histories, rather than attempting to consume the entire time allowance. The default stress selection runs three rounds across all read-index/lease combinations, with ten workers, sixty operations per worker, eight keys and six fault cycles per history. Every history must receive a valid verdict; an invalid or inconclusive result fails immediately as a test failure.
-
-Run that selection locally:
+Run the stress suite from the repository root.
 
 ```bash
 dev-support/checks/robustness.sh -Dratis.robustness.stress=true
@@ -159,7 +153,7 @@ Key-value workload controls are `ratis.robustness.workers` (2–20), `ratis.robu
 
 ## Development
 
-Required CI suites are selected by the `<test>` property in the root Maven profiles: `robustness-tests` for bounded runs and `robustness-stress` for stress runs. The Python execution check reads that same selection, so adding a required suite only requires updating Maven. Use fully qualified class names, optionally followed by `#method` or `#method+method`; a class without a method filter runs all its test methods. The verifier rejects missing reports, omitted selected methods, and skipped or unsuccessful cases.
+The `<test>` property in the root Maven profiles selects the required suites. Bounded runs use `robustness-tests` and stress runs use `robustness-stress`. The Python execution check reads that same selection, so adding a required suite only requires updating Maven. Use fully qualified class names, optionally followed by `#method` or `#method+method`; a class without a method filter runs all its test methods. The verifier rejects missing reports, omitted selected methods, and skipped or unsuccessful cases.
 
 ```bash
 cd ratis-robustness/src/test/go
@@ -214,7 +208,7 @@ Record reads and writes across all workers in that history. Preserve uncertain c
 
 Start with concurrent operations without injected faults, then add relevant faults and recovery checks. Cover `COMMIT_INDEX`, `APPLIED_INDEX` and `REPLIED_INDEX`, with leader leases enabled and disabled, when testing linearizable reads. Follow the existing tests for seed and report-directory properties, recording faults, and cleanup.
 
-### 6. Run locally and include the tests in CI
+### 6. Run locally and add the tests to the Maven profiles
 
 From the repository root, test the Go code and build the checker:
 
@@ -231,6 +225,6 @@ mvn -pl ratis-robustness -am -Probustness-tests \
   -Dtest=TestYourStateMachineWithGrpc test
 ```
 
-Add required Java suites or methods to the `robustness-tests` profile's `<test>` property in the [root POM](../pom.xml). If the workload should also run in stress mode, add its selection to `robustness-stress`, which replaces the bounded selection. The Python verifier reads these selections; it needs no application-specific list. Keep CI workloads bounded and document any new settings and coverage here.
+Add required Java suites or methods to the `robustness-tests` profile's `<test>` property in the [root POM](../pom.xml). If the workload should also run in stress mode, add its selection to `robustness-stress`, which replaces the bounded selection. The Python verifier reads these selections; it needs no application-specific list. Document any new settings and coverage here.
 
 Run `dev-support/checks/robustness.sh` to verify the complete required suite. Use the [offline replay command](#reports-and-offline-replay) with a saved `history.json` to investigate a failure without restarting the cluster.
