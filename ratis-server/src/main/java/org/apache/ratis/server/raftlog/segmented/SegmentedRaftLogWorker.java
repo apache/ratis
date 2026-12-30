@@ -139,17 +139,6 @@ class SegmentedRaftLogWorker {
       index = i;
     }
 
-    /** Keep async flush completions and snapshot installation from interleaving these updates. */
-    synchronized boolean advanceFlushIndex(long i, Consumer<Object> log) {
-      if (!flushIndex.updateToMax(i, log)) {
-        return false;
-      }
-      // Only entries beyond the new index may still be waiting for a flush.
-      pendingFlushNum = Math.toIntExact(lastWrittenIndex - i);
-      updateIndex(i);
-      return true;
-    }
-
     synchronized void updateIndex(long i) {
       index = i;
 
@@ -433,7 +422,7 @@ class SegmentedRaftLogWorker {
         .whenComplete((v, e) -> {
           logSyncTimerContext.stop();
           if (e == null) {
-            if (writeTasks.advanceFlushIndex(scheduledFlushIndex, traceIndexChange)) {
+            if (advanceFlushIndex(scheduledFlushIndex, traceIndexChange)) {
               postUpdateFlushedIndex();
             }
           } else {
@@ -446,6 +435,19 @@ class SegmentedRaftLogWorker {
   private void flushOutStream() throws IOException {
     try(UncheckedAutoCloseable ignored = Timekeeper.start(raftLogMetrics.getSyncTimer())) {
       out.flush();
+    }
+  }
+
+  /** Keep async flush completions and snapshot installation from interleaving these updates. */
+  private boolean advanceFlushIndex(long i, Consumer<Object> log) {
+    synchronized (writeTasks) {
+      if (!flushIndex.updateToMax(i, log)) {
+        return false;
+      }
+      // Only entries beyond the new index may still be waiting for a flush.
+      pendingFlushNum = Math.toIntExact(lastWrittenIndex - i);
+      writeTasks.updateIndex(i);
+      return true;
     }
   }
 
@@ -516,7 +518,7 @@ class SegmentedRaftLogWorker {
     @Override
     void execute() {
       lastWrittenIndex = Math.max(lastWrittenIndex, snapshotIndex);
-      writeTasks.advanceFlushIndex(snapshotIndex, infoIndexChange);
+      advanceFlushIndex(snapshotIndex, infoIndexChange);
       safeCacheEvictIndex.updateToMax(snapshotIndex, infoIndexChange);
     }
 
