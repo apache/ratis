@@ -99,9 +99,7 @@ public class ReplyFlusher {
 
   /** Advance the read index before returning a write batch or a successful leader query. */
   void updateReadIndex(long index) {
-    if (index > readIndex.get()) {
-      readIndex.updateToMax(index, s -> LOG.debug("{}: {}", id, s));
-    }
+    readIndex.updateToMax(index, s -> LOG.debug("{}: {}", id, s));
   }
 
   /** Hold a write reply for later batch flushing */
