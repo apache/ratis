@@ -86,7 +86,7 @@ Ratis application messages are opaque, so other application contracts need their
 
 Workloads call `execute(...)` with their cluster setup, operations and traffic assertions. An optional cleanup action runs on both success and failure, before saving the history. A workload or cleanup failure is recorded as `harnessFailure`, and the original failure is rethrown; cleanup and saving failures are attached as suppressed exceptions when another failure already exists. Such runs skip checking and retain their history for offline replay. After successful execution and cleanup, saving must succeed and the checker must return `VALID`. Cluster recovery, fault schedules and traffic requirements remain in each workload.
 
-Worker resources use try-with-resources and [`Cleanup.close(...)`](src/test/java/org/apache/ratis/robustness/Cleanup.java) so all cleanup actions are attempted and an earlier workload failure is preserved. Cleanup still releases fault blocks and waiting workers, stops executors, closes clients and waits for termination when another cleanup action fails.
+Workers use try-with-resources to close their clients, including when an operation fails. The single-JVM tests register clients with [`WorkerPool`](src/test/java/org/apache/ratis/robustness/WorkerPool.java) before submitting tasks so a failed startup cannot leak a client. On shutdown, the tests release blocked workers, interrupt the executor and wait for termination. Java preserves the original workload failure if cleanup also fails.
 
 Each run has its own directory with source revision, seed, client identities, call IDs when available, requested/actual peers, read configuration and fault events. The checker saves:
 

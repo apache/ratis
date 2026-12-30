@@ -28,11 +28,11 @@ import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.retry.RetryPolicies;
 import org.apache.ratis.robustness.ClientHistory;
-import org.apache.ratis.robustness.Cleanup;
 import org.apache.ratis.robustness.counter.CounterHistoryAdapter.Operation;
 import org.apache.ratis.examples.counter.CounterCommand;
 import org.apache.ratis.examples.counter.server.CounterStateMachine;
 import org.apache.ratis.robustness.LinearizabilityTestRun;
+import org.apache.ratis.robustness.WorkerPool;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
@@ -54,8 +54,6 @@ import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -200,11 +198,8 @@ public class TestCounterWithGrpcSingleJvm extends BaseTest {
     private final RaftPeerId leader;
     private final RaftPeerId follower;
     private final List<RaftPeerId> peers;
-    private final ExecutorService executor;
     private final CountDownLatch start = new CountDownLatch(1);
     private final CountDownLatch failedWrite = new CountDownLatch(1);
-    private final List<Future<?>> tasks = new ArrayList<>();
-    private final List<RaftClient> clients = new ArrayList<>();
     private final List<RaftPeerId> blocked = new ArrayList<>();
     private RaftPeerId stopped;
     private RaftPeerId isolated;
@@ -221,14 +216,13 @@ public class TestCounterWithGrpcSingleJvm extends BaseTest {
       leader = RaftTestUtil.waitForLeader(cluster).getId();
       follower = cluster.getFollowers().get(0).getId();
       peers = cluster.getGroup().getPeers().stream().map(RaftPeer::getId).collect(Collectors.toList());
-      // The extra thread runs membership changes while all workload workers may still be active.
-      executor = Executors.newFixedThreadPool(WORKER_COUNT + 1);
     }
 
     private void execute() throws Exception {
-      try (AutoCloseable ignored = this::stopWorkers) {
+      // Membership changes need a thread while all workers are active.
+      try (WorkerPool pool = new WorkerPool(WORKER_COUNT + 1); AutoCloseable release = this::releaseWorkers) {
         warmUp();
-        startWorkers();
+        startWorkers(pool);
         injectFault();
         start.countDown();
         restoreQuorum();
@@ -241,11 +235,9 @@ public class TestCounterWithGrpcSingleJvm extends BaseTest {
         }
         recoverFault();
         if (scenario == FaultScenario.MEMBERSHIP_CHANGE) {
-          changeConfiguration();
+          changeConfiguration(pool);
         }
-        for (Future<?> task : tasks) {
-          task.get(40, TimeUnit.SECONDS);
-        }
+        pool.awaitCompletion(40);
         verifyRecovery();
       }
     }
@@ -260,50 +252,42 @@ public class TestCounterWithGrpcSingleJvm extends BaseTest {
       }
     }
 
-    private void startWorkers() {
+    private void startWorkers(WorkerPool pool) {
       for (int i = 0; i < WORKER_COUNT; i++) {
         final int worker = i;
-        final RaftClient initial = client(cluster);
-        clients.add(initial);
-        tasks.add(executor.submit(() -> {
-          runWorker(worker, initial);
-          return null;
-        }));
+        final RaftClient initial = pool.register(client(cluster));
+        pool.submit(() -> runWorker(worker, initial));
       }
     }
 
     private void runWorker(int worker, RaftClient initial) throws Exception {
-      RaftClient current = initial;
       final Random random = new Random(seed + worker);
-      Throwable failure = null;
-      try {
-        start.await();
-        for (int n = 0; n < operationsPerWorker; n++) {
-          final Operation operation = n % 3 == 0 || random.nextBoolean()? Operation.INCREMENT : Operation.QUERY;
-          final RaftPeerId peer = operation == Operation.INCREMENT? null : peers.get(random.nextInt(peers.size()));
-          final CompletableFuture<Long> request = send(history, worker + 1, current, operation, peer);
-          if (operation == Operation.INCREMENT) {
-            request.whenComplete((value, error) -> {
-              if (ClientHistory.isUncertain(error)) {
-                failedWrite.countDown();
-              }
-            });
-          }
-          try {
-            request.get(10, TimeUnit.SECONDS);
-          } catch (ExecutionException | TimeoutException e) {
-            // Exhausting the retry policy closes an ordered window. Continue with a new client and operation ID.
-            request.cancel(false);
-            LOG.info("Worker {} request failed: {}", worker, e.toString());
-            current.close();
-            current = client(cluster);
+      start.await();
+      int n = 0;
+      while (n < operationsPerWorker) {
+        try (RaftClient current = n == 0? initial : client(cluster)) {
+          while (n < operationsPerWorker) {
+            final int index = n++;
+            final Operation operation = index % 3 == 0 || random.nextBoolean()? Operation.INCREMENT : Operation.QUERY;
+            final RaftPeerId peer = operation == Operation.INCREMENT? null : peers.get(random.nextInt(peers.size()));
+            final CompletableFuture<Long> request = send(history, worker + 1, current, operation, peer);
+            if (operation == Operation.INCREMENT) {
+              request.whenComplete((value, error) -> {
+                if (ClientHistory.isUncertain(error)) {
+                  failedWrite.countDown();
+                }
+              });
+            }
+            try {
+              request.get(10, TimeUnit.SECONDS);
+            } catch (ExecutionException | TimeoutException e) {
+              // An exhausted retry policy closes the ordered window. Use a new client for the next operation.
+              request.cancel(false);
+              LOG.info("Worker {} request failed: {}", worker, e.toString());
+              break;
+            }
           }
         }
-      } catch (Exception | Error error) {
-        failure = error;
-        throw error;
-      } finally {
-        Cleanup.close(failure, current);
       }
     }
 
@@ -429,10 +413,9 @@ public class TestCounterWithGrpcSingleJvm extends BaseTest {
       readPeers(null);
     }
 
-    private void stopWorkers() throws Exception {
-      Cleanup.close(start::countDown, () -> BlockRequestHandlingInjection.getInstance().unblockAll(),
-          executor::shutdownNow, () -> Cleanup.close(clients.toArray(new AutoCloseable[0])),
-          () -> assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "Workload threads did not stop"));
+    private void releaseWorkers() {
+      start.countDown();
+      BlockRequestHandlingInjection.getInstance().unblockAll();
     }
 
     private void readPeers(RaftPeerId excluded) throws Exception {
@@ -448,18 +431,17 @@ public class TestCounterWithGrpcSingleJvm extends BaseTest {
       }
     }
 
-    private void changeConfiguration() throws Exception {
+    private void changeConfiguration(WorkerPool pool) throws Exception {
       try (RaftClient writer = client(cluster)) {
         final PeerChanges changes = cluster.addNewPeers(2, true);
         for (RaftPeer peer : changes.getAddedPeers()) {
           BlockRequestHandlingInjection.getInstance().blockReplier(peer.getId().toString());
         }
         final CountDownLatch started = new CountDownLatch(1);
-        final Future<?> configuration = executor.submit(() -> {
+        final Future<?> configuration = pool.submit(() -> {
           history.fault("set-configuration", changes.getPeersInNewConf().toString());
           started.countDown();
           cluster.setConfiguration(changes.getPeersInNewConf());
-          return null;
         });
         try {
           assertTrue(started.await(5, TimeUnit.SECONDS));

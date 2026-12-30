@@ -36,9 +36,9 @@ import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.retry.RetryPolicies;
 import org.apache.ratis.robustness.ClientHistory;
-import org.apache.ratis.robustness.Cleanup;
 import org.apache.ratis.robustness.GrpcFaultInjection;
 import org.apache.ratis.robustness.LinearizabilityTestRun;
+import org.apache.ratis.robustness.WorkerPool;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
@@ -52,6 +52,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -62,9 +63,6 @@ import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -236,8 +234,6 @@ public class TestKeyValueWithGrpcSingleJvm extends BaseTest {
     private final List<Cycle> cycles = new ArrayList<>();
     private final List<RaftPeerId> peers = new ArrayList<>();
     private final List<Worker> workers = new ArrayList<>();
-    private final List<Future<?>> tasks = new ArrayList<>();
-    private final ExecutorService executor;
     private final AtomicInteger successfulReads = new AtomicInteger();
     private final AtomicInteger acceptedCas = new AtomicInteger();
     private final AtomicInteger rejectedCas = new AtomicInteger();
@@ -268,50 +264,42 @@ public class TestKeyValueWithGrpcSingleJvm extends BaseTest {
       for (RaftPeer peer : cluster.getGroup().getPeers()) {
         peers.add(peer.getId());
       }
-      executor = Executors.newFixedThreadPool(workerCount);
     }
 
     private void execute() throws Exception {
-      try (AutoCloseable ignored = this::stopWorkers) {
-        startWorkers();
+      try (WorkerPool pool = new WorkerPool(workerCount); AutoCloseable release = this::releaseWorkers) {
+        startWorkers(pool);
         for (Cycle cycle : cycles) {
           cycle.execute();
         }
-        for (Future<?> task : tasks) {
-          task.get(10, TimeUnit.SECONDS);
-        }
+        pool.awaitCompletion(10);
         assertTrue(successfulReads.get() > 0, "Concurrent workers completed no reads");
         assertTrue(acceptedCas.get() > 0, "Concurrent workers completed no accepted CAS");
         assertTrue(rejectedCas.get() > 0, "Concurrent workers completed no rejected CAS");
       }
     }
 
-    private void startWorkers() throws Exception {
+    private void startWorkers(WorkerPool pool) throws Exception {
       for (int id = 0; id < workerCount; id++) {
         final long workerSeed = seeds.nextLong();
         history.putMetadata("workerSeed." + id, Long.toString(workerSeed));
-        final Worker worker = new Worker(id, workerSeed);
+        final Worker worker = pool.register(new Worker(id, workerSeed));
         workers.add(worker);
         send(history, id, worker.current, newGetRequest("key0"), null).get(10, TimeUnit.SECONDS);
-        tasks.add(executor.submit(() -> {
-          worker.execute();
-          return null;
-        }));
+        pool.submit(worker::execute);
       }
     }
 
-    private void stopWorkers() throws Exception {
-      Cleanup.close(() -> {
-        history.putMetadata("workloadSuccessfulReads", successfulReads.toString());
-        history.putMetadata("workloadAcceptedCas", acceptedCas.toString());
-        history.putMetadata("workloadRejectedCas", rejectedCas.toString());
-      }, faults::clear, () -> BlockRequestHandlingInjection.getInstance().unblockAll(), () -> {
-        for (Cycle cycle : cycles) {
-          cycle.phase.start.countDown();
-          cycle.phase.healed.countDown();
-        }
-      }, executor::shutdownNow, () -> Cleanup.close(workers.toArray(new AutoCloseable[0])),
-          () -> assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS), "Workload workers did not stop"));
+    private void releaseWorkers() {
+      faults.clear();
+      BlockRequestHandlingInjection.getInstance().unblockAll();
+      for (Cycle cycle : cycles) {
+        cycle.phase.start.countDown();
+        cycle.phase.healed.countDown();
+      }
+      history.putMetadata("workloadSuccessfulReads", successfulReads.toString());
+      history.putMetadata("workloadAcceptedCas", acceptedCas.toString());
+      history.putMetadata("workloadRejectedCas", rejectedCas.toString());
     }
 
     private void requireProgress(String value) throws Exception {
@@ -332,7 +320,7 @@ public class TestKeyValueWithGrpcSingleJvm extends BaseTest {
       }
     }
 
-    private final class Worker implements AutoCloseable {
+    private final class Worker implements Closeable {
       private final int id;
       private final Random random;
       private final Map<String, Long> versions = new HashMap<>();

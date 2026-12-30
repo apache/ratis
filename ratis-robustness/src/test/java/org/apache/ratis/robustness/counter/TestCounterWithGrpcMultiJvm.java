@@ -25,8 +25,8 @@ import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
 import org.apache.ratis.protocol.RaftPeer;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.robustness.ClientHistory;
-import org.apache.ratis.robustness.Cleanup;
 import org.apache.ratis.robustness.LinearizabilityTestRun;
+import org.apache.ratis.robustness.WorkerPool;
 import org.apache.ratis.robustness.counter.CounterHistoryAdapter.Operation;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.util.JavaUtils;
@@ -47,9 +47,6 @@ import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
@@ -167,51 +164,41 @@ public class TestCounterWithGrpcMultiJvm extends BaseTest {
 
   private void exercise(ProcessCluster cluster, ClientHistory<Operation, Long> history, RaftPeerId leader, long seed, int count, boolean pause)
       throws Exception {
-    final ExecutorService workers = Executors.newFixedThreadPool(WORKER_COUNT);
     final CountDownLatch issued = new CountDownLatch(WORKER_COUNT);
     final CountDownLatch disrupted = new CountDownLatch(1);
-    final List<Future<?>> tasks = new ArrayList<>();
     final List<RaftPeer> peers = new ArrayList<>(cluster.group.getPeers());
-    try (AutoCloseable ignored = () -> Cleanup.close(disrupted::countDown, () -> {
-      if (pause) {
-        cluster.signal(leader, "-CONT");
-      }
-    }, workers::shutdownNow,
-        () -> assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS), "Workload threads did not stop"))) {
+    try (WorkerPool workers = new WorkerPool(WORKER_COUNT);
+         AutoCloseable resume = pause? () -> cluster.signal(leader, "-CONT") : null;
+         AutoCloseable release = disrupted::countDown) {
       for (int worker = 0; worker < WORKER_COUNT; worker++) {
         final int id = worker;
-        tasks.add(workers.submit(() -> {
-          RaftClient client = cluster.client(leader);
+        workers.submit(() -> {
           final Random random = new Random(seed + id);
-          Throwable failure = null;
-          try {
-            for (int n = 0; n < count; n++) {
-              final boolean write = n % 2 == 0;
-              final CompletableFuture<Long> request = send(history, id, client, write,
-                  write? null : peers.get(random.nextInt(peers.size())).getId());
-              if (n == 0) {
-                if (pause) {
-                  request.get(10, TimeUnit.SECONDS);
+          int n = 0;
+          while (n < count) {
+            try (RaftClient client = cluster.client(n == 0? leader : null)) {
+              while (n < count) {
+                final int index = n++;
+                final boolean write = index % 2 == 0;
+                final CompletableFuture<Long> request = send(history, id, client, write,
+                    write? null : peers.get(random.nextInt(peers.size())).getId());
+                if (index == 0) {
+                  if (pause) {
+                    request.get(10, TimeUnit.SECONDS);
+                  }
+                  issued.countDown();
+                  disrupted.await();
                 }
-                issued.countDown();
-                disrupted.await();
-              }
-              try {
-                request.get(10, TimeUnit.SECONDS);
-              } catch (ExecutionException | TimeoutException e) {
-                request.cancel(false);
-                client.close();
-                client = cluster.client(null);
+                try {
+                  request.get(10, TimeUnit.SECONDS);
+                } catch (ExecutionException | TimeoutException e) {
+                  request.cancel(false);
+                  break;
+                }
               }
             }
-          } catch (Exception | Error error) {
-            failure = error;
-            throw error;
-          } finally {
-            Cleanup.close(failure, client);
           }
-          return null;
-        }));
+        });
       }
       assertTrue(issued.await(10, TimeUnit.SECONDS), "Workers did not issue operations");
       if (pause) {
@@ -255,9 +242,7 @@ public class TestCounterWithGrpcMultiJvm extends BaseTest {
         history.fault("restart", leader.toString());
         cluster.start(leader, false);
       }
-      for (Future<?> task : tasks) {
-        task.get(40, TimeUnit.SECONDS);
-      }
+      workers.awaitCompletion(40);
       writeUntilReady(cluster, history, next);
       finalReads(cluster, history);
     }
