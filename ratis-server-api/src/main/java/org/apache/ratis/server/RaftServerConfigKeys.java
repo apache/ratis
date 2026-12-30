@@ -598,6 +598,16 @@ public interface RaftServerConfigKeys {
       setBoolean(properties::setBoolean, ASYNC_FLUSH_ENABLED_KEY, asyncFlush);
     }
 
+    String ASYNC_FLUSH_COMPLETION_LIMIT_KEY = PREFIX + ".async-flush.completion-limit";
+    int ASYNC_FLUSH_COMPLETION_LIMIT_DEFAULT = 128;
+    static int asyncFlushCompletionLimit(RaftProperties properties) {
+      return getInt(properties::getInt, ASYNC_FLUSH_COMPLETION_LIMIT_KEY,
+          ASYNC_FLUSH_COMPLETION_LIMIT_DEFAULT, getDefaultLog(), requireMin(1));
+    }
+    static void setAsyncFlushCompletionLimit(RaftProperties properties, int limit) {
+      setInt(properties::setInt, ASYNC_FLUSH_COMPLETION_LIMIT_KEY, limit, requireMin(1));
+    }
+
     /** Log metadata can guarantee that a server can recover commit index and state machine
      * even if a majority of servers are dead by consuming a little extra space. */
     String LOG_METADATA_ENABLED_KEY = PREFIX + ".log-metadata.enabled";

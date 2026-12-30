@@ -17,6 +17,7 @@
  */
 package org.apache.ratis.server.raftlog;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
@@ -30,6 +31,7 @@ import org.apache.ratis.server.protocol.TermIndex;
 import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.thirdparty.com.google.protobuf.ByteString;
 import org.apache.ratis.util.AutoCloseableLock;
+import org.apache.ratis.util.Daemon;
 import org.apache.ratis.util.JavaUtils;
 import org.apache.ratis.util.OpenCloseState;
 import org.apache.ratis.util.Preconditions;
@@ -73,6 +75,7 @@ public abstract class RaftLogBase implements RaftLog {
   private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock(true);
   private final Runner runner = new Runner(this::getName);
   private final OpenCloseState state;
+  private final AtomicBoolean failureCloseStarted = new AtomicBoolean();
   private final LongSupplier getSnapshotIndexFromStateMachine;
   private final TimeDuration stateMachineDataReadTimeout;
   private final long purgePreservation;
@@ -182,6 +185,12 @@ public abstract class RaftLogBase implements RaftLog {
       }
       appendEntry(e, operation).whenComplete((returned, t) -> {
         if (t != null) {
+          // A new leader may overwrite this pending entry after a term change.
+          final Throwable cause = JavaUtils.unwrapCompletionException(t);
+          if (cause instanceof LogEntryTruncatedException) {
+            LOG.warn("{}: {}", name, cause.getMessage());
+            return;
+          }
           LOG.error(name + ": Failed to write log entry " + toLogEntryString(e), t);
         } else if (returned != nextIndex) {
           LOG.error("{}: Indices mismatched: returned index={} but nextIndex={} for log entry {}",
@@ -190,10 +199,19 @@ public abstract class RaftLogBase implements RaftLog {
           return; // no error
         }
 
-        try {
-          close(); // close due to error
-        } catch (IOException ioe) {
-          LOG.error("Failed to close " + name, ioe);
+        // The worker completing this future must not wait for the appender's write lock or its own termination.
+        if (isOpened() && failureCloseStarted.compareAndSet(false, true)) {
+          Daemon.newBuilder()
+              .setName(name + "-close")
+              .setRunnable(() -> {
+                try {
+                  close();
+                } catch (IOException ioe) {
+                  LOG.error("Failed to close " + name, ioe);
+                }
+              })
+              .build()
+              .start();
         }
       });
       return nextIndex;
