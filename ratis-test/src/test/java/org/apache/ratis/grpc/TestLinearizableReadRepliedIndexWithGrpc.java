@@ -20,23 +20,37 @@ package org.apache.ratis.grpc;
 import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.ReadOnlyRequestTests.CounterStateMachine;
 import org.apache.ratis.client.RaftClient;
+import org.apache.ratis.grpc.server.GrpcServicesImpl;
+import org.apache.ratis.proto.RaftProtos.ReadIndexRequestProto;
+import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
+import org.apache.ratis.protocol.ClientId;
+import org.apache.ratis.protocol.Message;
+import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.RaftPeerId;
 import org.apache.ratis.server.RaftServer;
+import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.impl.MiniRaftCluster;
 import org.apache.ratis.server.impl.ReplyFlusher;
+import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.util.CodeInjectionForTesting;
 import org.apache.ratis.util.JavaUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.apache.ratis.ReadOnlyRequestTests.INCREMENT;
 import static org.apache.ratis.ReadOnlyRequestTests.QUERY;
 import static org.apache.ratis.ReadOnlyRequestTests.assertReplyExact;
+import static org.apache.ratis.server.impl.RaftServerTestUtil.readOnlyAsync;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -47,6 +61,162 @@ public class TestLinearizableReadRepliedIndexWithGrpc
   @Override
   public Type readIndexType() {
     return Type.REPLIED_INDEX;
+  }
+
+  private static CompletableFuture<Message> read(RaftServer.Division server, RaftClient client, boolean local)
+      throws IOException {
+    if (local) {
+      return readOnlyAsync(server, ClientId.randomId(), ReadRequestTypeProto.getDefaultInstance(), QUERY, null);
+    }
+    return client.async().sendReadOnly(QUERY, server.getId()).thenApply(reply -> {
+      assertTrue(reply.isSuccess());
+      return reply.getMessage();
+    });
+  }
+
+  @Test
+  public void testNormalReadsUseOneReadIndexRpc() throws Exception {
+    RaftServerConfigKeys.Log.setLogMetadataEnabled(getProperties(), false);
+    runWithNewCluster(cluster -> {
+      final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
+      final RaftPeerId follower = cluster.getFollowers().get(0).getId();
+      try (RaftClient writer = cluster.createClient(leader.getId());
+           RaftClient leaderReader = cluster.createClient(leader.getId());
+           RaftClient followerReader = cluster.createClient(follower)) {
+        assertReplyExact(0, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
+        assertReplyExact(0, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+        final AtomicInteger requests = new AtomicInteger();
+        CodeInjectionForTesting.put(GrpcServicesImpl.GRPC_SEND_SERVER_REQUEST, (local, remote, args) -> {
+          if (args.length > 0 && args[0] instanceof ReadIndexRequestProto) {
+            requests.incrementAndGet();
+          }
+          return false;
+        });
+        try {
+          for (int i = 1; i <= 10; i++) {
+            assertReplyExact(i, writer.async().send(INCREMENT).get(10, TimeUnit.SECONDS));
+            assertReplyExact(i, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
+            assertEquals(Integer.toString(i), read(leader, leaderReader, true)
+                .get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+            assertReplyExact(i, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+            assertEquals(i, requests.get(), "Only the initial ReadIndex RPC is needed for each follower read");
+          }
+        } finally {
+          CodeInjectionForTesting.put(GrpcServicesImpl.GRPC_SEND_SERVER_REQUEST,
+              MiniRaftClusterWithGrpc.SEND_SERVER_REQUEST_INJECTION);
+        }
+      }
+    });
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testLeaderReadPreservesFollowerReadOrder(boolean local) throws Exception {
+    runWithNewCluster(cluster -> {
+      final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
+      final CounterStateMachine stateMachine = (CounterStateMachine)leader.getStateMachine();
+      final RaftPeerId follower = cluster.getFollowers().get(0).getId();
+      final BlockingCode blockingReplyFlusher = new BlockingCode();
+      try (RaftClient writer = cluster.createClient(leader.getId());
+           RaftClient leaderReader = cluster.createClient(leader.getId());
+           RaftClient followerReader = cluster.createClient(follower)) {
+        assertReplyExact(0, leaderReader.async().sendReadOnly(QUERY, leader.getId()).get(10, TimeUnit.SECONDS));
+        assertReplyExact(0, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+        try {
+          blockingReplyFlusher.block();
+          final CompletableFuture<RaftClientReply> write = writer.async().send(INCREMENT);
+          JavaUtils.attempt(() -> assertEquals(1, stateMachine.getCount()),
+              100, HUNDRED_MILLIS, "leader applied increment while write reply is held", LOG);
+          assertFalse(write.isDone(), "Write reply must remain held while the leader exposes its applied state");
+
+          assertEquals("1", read(leader, leaderReader, local).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+          assertReplyExact(1, followerReader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+          assertFalse(write.isDone(), "Read ordering must not require flushing the held write reply");
+        } finally {
+          blockingReplyFlusher.complete();
+        }
+      }
+    });
+  }
+
+  @Test
+  public void testLeaderReadBeforeApplyCompletes() throws Exception {
+    setStateMachine(BlockingApplyStateMachine.class);
+    try {
+      runWithNewCluster(cluster -> {
+        final RaftServer.Division leader = RaftTestUtil.waitForLeader(cluster);
+        final BlockingApplyStateMachine sm = (BlockingApplyStateMachine)leader.getStateMachine();
+        final RaftPeerId follower = cluster.getFollowers().get(0).getId();
+        try (RaftClient writer = cluster.createClient(leader.getId());
+             RaftClient reader = cluster.createClient(follower)) {
+          assertReplyExact(0, reader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+          sm.applyGate = new CompletableFuture<>();
+          try {
+            final CompletableFuture<RaftClientReply> write = writer.async().send(INCREMENT);
+            final long index = sm.incremented.get(10, TimeUnit.SECONDS);
+            assertEquals("1", read(leader, reader, true).get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+            assertReplyExact(1, reader.async().sendReadOnly(QUERY, follower).get(10, TimeUnit.SECONDS));
+            assertTrue(leader.getInfo().getLastAppliedIndex() < index);
+            assertFalse(write.isDone());
+          } finally {
+            sm.applyGate.complete(null);
+          }
+        }
+      });
+    } finally {
+      setStateMachine(CounterStateMachine.class);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testFollowerReadPreservesReadOrderAfterBecomingLeader(boolean local) throws Exception {
+    setStateMachine(BlockingQueryStateMachine.class);
+    try {
+      runWithNewCluster(cluster -> {
+        final RaftServer.Division previousLeader = RaftTestUtil.waitForLeader(cluster);
+        final RaftServer.Division nextLeader = cluster.getFollowers().get(0);
+        final BlockingQueryStateMachine stateMachine = (BlockingQueryStateMachine)nextLeader.getStateMachine();
+        final CompletableFuture<Void> queryGate = new CompletableFuture<>();
+        final BlockingCode blockingReplyFlusher = new BlockingCode();
+        try (RaftClient writer = cluster.createClient(nextLeader.getId());
+             RaftClient nextLeaderReader = cluster.createClient(nextLeader.getId());
+             RaftClient followerReader = cluster.createClient(previousLeader.getId())) {
+          // Bootstrap each client's request window before delaying the query and the write reply.
+          assertReplyExact(0, writer.async().sendReadOnly(QUERY).get(10, TimeUnit.SECONDS));
+          assertReplyExact(0, nextLeaderReader.async().sendReadOnly(QUERY, nextLeader.getId())
+              .get(10, TimeUnit.SECONDS));
+          assertReplyExact(0, followerReader.async().sendReadOnly(QUERY, previousLeader.getId())
+              .get(10, TimeUnit.SECONDS));
+          stateMachine.queryGate = queryGate;
+          try {
+            final CompletableFuture<Message> read = read(nextLeader, nextLeaderReader, local);
+            stateMachine.queryEntered.get(10, TimeUnit.SECONDS);
+            assertFalse(nextLeader.getInfo().isLeader(), "Query must start while its server is still a follower");
+            assertTrue(followerReader.admin().transferLeadership(nextLeader.getId(), 10_000).isSuccess());
+            assertEquals(nextLeader.getId(), RaftTestUtil.waitForLeader(cluster).getId());
+
+            blockingReplyFlusher.block();
+            final CompletableFuture<RaftClientReply> write = writer.async().send(INCREMENT);
+            JavaUtils.attempt(() -> assertEquals(1, stateMachine.getCount()),
+                100, HUNDRED_MILLIS, "new leader applied increment while write reply is held", LOG);
+            assertFalse(write.isDone(), "Write reply must remain held while the promoted server exposes its state");
+
+            // The query started on a follower but observes a write applied after that server became leader.
+            queryGate.complete(null);
+            assertEquals("1", read.get(10, TimeUnit.SECONDS).getContent().toStringUtf8());
+            assertReplyExact(1, followerReader.async().sendReadOnly(QUERY, previousLeader.getId())
+                .get(10, TimeUnit.SECONDS));
+            assertFalse(write.isDone(), "Read ordering must not require flushing the held write reply");
+          } finally {
+            queryGate.complete(null);
+            blockingReplyFlusher.complete();
+          }
+        }
+      });
+    } finally {
+      setStateMachine(CounterStateMachine.class);
+    }
   }
 
   @Test
@@ -75,7 +245,7 @@ public class TestLinearizableReadRepliedIndexWithGrpc
       assertReplyExact(0, f0Client.async().sendReadOnly(QUERY, f0).get());
       assertReplyExact(0, f1Client.async().sendReadOnly(QUERY, f1).get());
 
-      CodeInjectionForTesting.put(ReplyFlusher.FLUSH, blockingReplyFlusher);
+      blockingReplyFlusher.block();
 
       final int n = 10;
       final List<Reply> writeReplies = new ArrayList<>(n);
@@ -116,18 +286,59 @@ public class TestLinearizableReadRepliedIndexWithGrpc
         //write reply should get the exact count at the write time
         writeReplies.get(i).assertExact();
       }
+    } finally {
+      blockingReplyFlusher.complete();
+    }
+  }
+
+  public static class BlockingApplyStateMachine extends CounterStateMachine {
+    private final CompletableFuture<Long> incremented = new CompletableFuture<>();
+    private volatile CompletableFuture<Void> applyGate;
+
+    @Override
+    public CompletableFuture<Message> applyTransaction(TransactionContext trx) {
+      final CompletableFuture<Message> result = super.applyTransaction(trx);
+      final CompletableFuture<Void> gate = applyGate;
+      if (gate == null) {
+        return result;
+      }
+      incremented.complete(trx.getLogEntry().getIndex());
+      return gate.thenCompose(ignored -> result);
+    }
+  }
+
+  public static class BlockingQueryStateMachine extends CounterStateMachine {
+    private final CompletableFuture<Void> queryEntered = new CompletableFuture<>();
+    private volatile CompletableFuture<Void> queryGate;
+
+    @Override
+    public CompletableFuture<Message> query(Message request) {
+      final CompletableFuture<Void> gate = queryGate;
+      if (gate == null) {
+        return super.query(request);
+      }
+      queryEntered.complete(null);
+      return gate.thenCompose(ignored -> super.query(request));
     }
   }
 
   static class BlockingCode implements CodeInjectionForTesting.Code {
     private final CompletableFuture<Void> future = new CompletableFuture<>();
+    private final CompletableFuture<Void> entered = new CompletableFuture<>();
+
+    void block() throws Exception {
+      CodeInjectionForTesting.put(ReplyFlusher.FLUSH, this);
+      entered.get(10, TimeUnit.SECONDS);
+    }
 
     void complete() {
       future.complete(null);
+      CodeInjectionForTesting.remove(ReplyFlusher.FLUSH);
     }
 
     @Override
     public boolean execute(Object localId, Object remoteId, Object... args) {
+      entered.complete(null);
       final boolean blocked = !future.isDone();
       if (blocked) {
         LOG.info("{}: ReplyFlusher is blocked", localId, new Throwable());

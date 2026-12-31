@@ -26,15 +26,21 @@ import java.util.concurrent.TimeUnit;
 
 public class TestReplyFlusher {
   @Test
-  public void testAdvanceRepliedIndexBeforeCompletingReplies() throws Exception {
-    final ReplyFlusher flusher = new ReplyFlusher(getClass().getSimpleName(), 0,
+  public void testAdvanceReadIndexBeforeCompletingReplies() throws Exception {
+    final ReplyFlusher flusher = new ReplyFlusher(getClass().getSimpleName(), () -> 0,
         TimeDuration.valueOf(10, TimeUnit.MILLISECONDS));
-    final CompletableFuture<Long> repliedIndexWhenCompleted = new CompletableFuture<>();
+    final CompletableFuture<Long> readIndexWhenCompleted = new CompletableFuture<>();
 
-    flusher.hold(7, () -> repliedIndexWhenCompleted.complete(flusher.getRepliedIndex()));
+    flusher.hold(7, () -> readIndexWhenCompleted.complete(flusher.getReadIndex()));
     flusher.start(0);
     try {
-      Assertions.assertEquals(7, repliedIndexWhenCompleted.get(5, TimeUnit.SECONDS));
+      Assertions.assertEquals(7, readIndexWhenCompleted.get(5, TimeUnit.SECONDS));
+
+      // A leader query can observe a later write before the next batch is flushed.
+      flusher.updateReadIndex(9);
+      final CompletableFuture<Long> next = new CompletableFuture<>();
+      flusher.hold(8, () -> next.complete(flusher.getReadIndex()));
+      Assertions.assertEquals(9, next.get(5, TimeUnit.SECONDS));
     } finally {
       flusher.stop();
     }

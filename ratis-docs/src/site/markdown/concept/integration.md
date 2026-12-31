@@ -59,6 +59,24 @@ are serializable containers that carry your application's operations from client
 `StateMachine`. The `Message` interface is simple but designing your message types thoughtfully
 affects both performance and maintainability.
 
+#### Linearizable reads
+
+Configure the same read option and ReadIndex type on all peers. Complete the `applyTransaction()`
+future only after applying the entry's changes.
+
+With `APPLIED_INDEX` or `REPLIED_INDEX`, a restarting server ignores the commit index stored in log
+metadata because it can exceed the leader's ReadIndex. Applying entries after the recovered snapshot
+requires a leader to establish commitment.
+
+With `REPLIED_INDEX`, a snapshot can advance a follower beyond the commit index advertised by the
+leader. If installation is in progress or the follower is still ahead when a query completes, it returns
+`ReadException`. The blocking client may retry the same peer. To retry on another peer, select it explicitly.
+
+For embedded linearizable reads with `REPLIED_INDEX`, use `readOnlyAsync()` so Ratis can check the
+result before returning it. Ratis cannot guarantee linearizability if the application calls
+`readIndexAsync()` and then runs its own query. That query can see a write beyond the returned
+ReadIndex while the write reply is still pending. A later read on another peer can then return older state.
+
 #### Client API Patterns
 
 `RaftClient` provides several API styles to match different application patterns. The

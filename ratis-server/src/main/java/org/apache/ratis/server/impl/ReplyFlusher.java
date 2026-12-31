@@ -28,6 +28,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.LinkedList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * Implements the reply flush logic as part of the leader batch write when RepliedIndex is used.
@@ -74,11 +75,12 @@ public class ReplyFlusher {
   private final LifeCycle lifeCycle;
   private final Daemon daemon;
   private final Replies replies = new Replies();
-  private final RaftLogIndex repliedIndex;
+  private final RaftLogIndex readIndex;
   /** The interval at which held write replies are flushed. */
   private final TimeDuration batchInterval;
+  private final LongSupplier completedApplyIndex;
 
-  ReplyFlusher(Object id, long repliedIndex, TimeDuration batchInterval) {
+  ReplyFlusher(Object id, LongSupplier completedApplyIndex, TimeDuration batchInterval) {
     this.id = id;
     final String name = id + "-ReplyFlusher";
     this.lifeCycle = new LifeCycle(name);
@@ -86,12 +88,18 @@ public class ReplyFlusher {
         .setName(name)
         .setRunnable(this::run)
         .build();
-    this.repliedIndex = new RaftLogIndex("repliedIndex", repliedIndex);
+    this.readIndex = new RaftLogIndex("readIndex", completedApplyIndex.getAsLong());
     this.batchInterval = batchInterval;
+    this.completedApplyIndex = completedApplyIndex;
   }
 
-  long getRepliedIndex() {
-    return repliedIndex.get();
+  long getReadIndex() {
+    return readIndex.get();
+  }
+
+  /** Advance the read index before returning a write batch or a successful leader query. */
+  void updateReadIndex(long index) {
+    readIndex.updateToMax(index, s -> LOG.debug("{}: {}", id, s));
   }
 
   /** Hold a write reply for later batch flushing */
@@ -100,7 +108,7 @@ public class ReplyFlusher {
   }
 
   void start(long startIndex) {
-    repliedIndex.updateToMax(startIndex, s -> LOG.debug("{}: {}", id, s));
+    updateReadIndex(startIndex);
     lifeCycle.transition(LifeCycle.State.STARTING);
     // We need to transition to RUNNING first so that ReplyFlusher#run always
     // see that the lifecycle state is in RUNNING state.
@@ -124,25 +132,20 @@ public class ReplyFlusher {
     }
   }
 
-  /** Flush all held replies and advance {@link #repliedIndex}. */
+  /** Flush all held replies and advance {@link #readIndex}. */
   private void flush() {
     CodeInjectionForTesting.execute(FLUSH, id, null);
 
+    long maxIndex = completedApplyIndex.getAsLong();
     final LinkedList<HeldReply> toFlush = replies.getAndSetNewList();
-    if (toFlush.isEmpty()) {
-      return;
-    }
-
-    final int numReplies = toFlush.size();
-    final HeldReply last = toFlush.removeLast();
-    long maxIndex = last.getLogIndex();
     for (HeldReply held : toFlush) {
       maxIndex = Math.max(maxIndex, held.getLogIndex());
     }
-    repliedIndex.updateToMax(maxIndex, s ->
-        LOG.debug("{}: flushed {} replies, {}", id, numReplies, s));
+    updateReadIndex(maxIndex);
 
-    last.complete();
+    if (!toFlush.isEmpty()) {
+      toFlush.removeLast().complete();
+    }
     for (HeldReply held : toFlush) {
       held.complete();
     }
