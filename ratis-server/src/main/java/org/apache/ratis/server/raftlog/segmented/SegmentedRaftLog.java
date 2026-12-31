@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -203,6 +204,7 @@ public final class SegmentedRaftLog extends RaftLogBase {
   private final boolean stateMachineCachingEnabled;
   private final SegmentedRaftLogMetrics metrics;
   private final boolean readLockEnabled;
+  private final AtomicBoolean closeStarted = new AtomicBoolean();
 
   @SuppressWarnings({"squid:S2095"}) // Suppress closeable  warning
   private SegmentedRaftLog(Builder b) {
@@ -533,6 +535,9 @@ public final class SegmentedRaftLog extends RaftLogBase {
 
   @Override
   public void close() throws IOException {
+    if (!closeStarted.compareAndSet(false, true)) {
+      return;
+    }
     // The eviction thread may need the write lock to finish, so join it before acquiring the lock.
     cacheEviction.close();
     try(AutoCloseableLock writeLock = writeLock()) {
