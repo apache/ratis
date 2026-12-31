@@ -678,8 +678,10 @@ class LeaderStateImpl implements LeaderState {
     final boolean initializing = !isCaughtUp(follower);
     final RaftPeerId targetId = follower.getId();
     final SpanContextProto tracing = leaderTracer.traceAppendEntries(entries);
+    // REPLIED_INDEX starts at the startup entry before it is committed.
+    final long commitIndex = Math.min(readIndexSupplier.get(), raftLog.getLastCommittedIndex());
     return ServerProtoUtils.toAppendEntriesRequestProto(server.getMemberId(), targetId, getCurrentTerm(), entries,
-        ServerImplUtils.effectiveCommitIndex(readIndexSupplier.get(), previous, entries.size()),
+        ServerImplUtils.effectiveCommitIndex(commitIndex, previous, entries.size()),
         initializing, previous, server.getCommitInfos(), callId, tracing);
   }
 

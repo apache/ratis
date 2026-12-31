@@ -21,8 +21,10 @@ import org.apache.ratis.RaftTestUtil;
 import org.apache.ratis.ReadOnlyRequestTests.CounterStateMachine;
 import org.apache.ratis.client.RaftClient;
 import org.apache.ratis.grpc.server.GrpcServicesImpl;
+import org.apache.ratis.proto.RaftProtos.AppendEntriesRequestProto;
 import org.apache.ratis.proto.RaftProtos.ReadIndexRequestProto;
 import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
+import org.apache.ratis.proto.RaftProtos.ReplicationLevel;
 import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientReply;
@@ -31,10 +33,13 @@ import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.impl.MiniRaftCluster;
+import org.apache.ratis.server.impl.RaftServerTestUtil;
 import org.apache.ratis.server.impl.ReplyFlusher;
+import org.apache.ratis.server.leader.FollowerInfo;
 import org.apache.ratis.statemachine.TransactionContext;
 import org.apache.ratis.util.CodeInjectionForTesting;
 import org.apache.ratis.util.JavaUtils;
+import org.apache.ratis.util.ProtoUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -61,6 +66,78 @@ public class TestLinearizableReadRepliedIndexWithGrpc
   @Override
   public Type readIndexType() {
     return Type.REPLIED_INDEX;
+  }
+
+  @Test
+  public void testStartupEntryCommit() throws Exception {
+    runWithNewCluster(5, false, cluster -> {
+      // Leave time to check the minority before the blocked followers start another election.
+      RaftServerConfigKeys.Rpc.setTimeoutMin(cluster.getProperties(), ONE_SECOND);
+      RaftServerConfigKeys.Rpc.setTimeoutMax(cluster.getProperties(), ONE_SECOND.multiply(2));
+      // Keep the committed write at the end of every log before the next election.
+      RaftServerConfigKeys.Log.setLogMetadataEnabled(cluster.getProperties(), false);
+      final RaftPeerId leader = checkStartupEntryCommit(cluster, null);
+      try (RaftClient client = cluster.createClient(leader)) {
+        assertTrue(client.async().send(INCREMENT, ReplicationLevel.ALL_COMMITTED).get(10, TimeUnit.SECONDS).isSuccess());
+      }
+      checkStartupEntryCommit(cluster, leader);
+    });
+  }
+
+  private RaftPeerId checkStartupEntryCommit(MiniRaftCluster cluster, RaftPeerId previousLeader) throws Exception {
+    final CompletableFuture<AppendEntriesRequestProto> firstAppend = new CompletableFuture<>();
+    final CompletableFuture<Void> release = new CompletableFuture<>();
+    CodeInjectionForTesting.put(GrpcServicesImpl.GRPC_SEND_SERVER_REQUEST, (local, remote, args) -> {
+      if (args.length == 0 || !(args[0] instanceof AppendEntriesRequestProto) || local.equals(previousLeader)) {
+        return false;
+      }
+      final AppendEntriesRequestProto request = (AppendEntriesRequestProto)args[0];
+      final RaftPeerId target = RaftPeerId.valueOf(request.getServerRequest().getReplyId());
+      if (request.getEntriesCount() == 0 || target.equals(previousLeader)
+          || !cluster.getGroupId().equals(ProtoUtils.toRaftGroupId(request.getServerRequest().getRaftGroupId()))) {
+        return false;
+      }
+      // Only the leader and one follower may have the startup entry, short of a majority of five.
+      firstAppend.complete(request);
+      if (!target.equals(RaftPeerId.valueOf(firstAppend.join().getServerRequest().getReplyId()))) {
+        release.join();
+        return true;
+      }
+      return false;
+    });
+
+    final RaftServer.Division leader;
+    final RaftServer.Division follower;
+    final long startupIndex;
+    try {
+      if (previousLeader == null) {
+        cluster.start();
+      } else {
+        cluster.killServer(previousLeader);
+      }
+      final AppendEntriesRequestProto request = firstAppend.get(10, TimeUnit.SECONDS);
+      leader = cluster.getDivision(RaftPeerId.valueOf(request.getServerRequest().getRequestorId()));
+      follower = cluster.getDivision(RaftPeerId.valueOf(request.getServerRequest().getReplyId()));
+      startupIndex = leader.getRaftConf().getLogEntryIndex();
+      final FollowerInfo info = RaftServerTestUtil.getLogAppenders(leader)
+          .filter(a -> a.getFollowerId().equals(follower.getId())).findFirst().get().getFollower();
+      JavaUtils.attempt(() -> assertTrue(info.getMatchIndex() >= startupIndex),
+          100, HUNDRED_MILLIS, "follower acknowledged startup entry", LOG);
+      // Both logs were fully committed before this election, including the empty log at index -1.
+      final long previousCommit = startupIndex - 1;
+      assertEquals(previousCommit, leader.getRaftLog().getLastCommittedIndex());
+      assertEquals(previousCommit, follower.getRaftLog().getLastCommittedIndex());
+      assertEquals(previousCommit, request.getLeaderCommit());
+    } finally {
+      release.complete(null);
+      CodeInjectionForTesting.put(GrpcServicesImpl.GRPC_SEND_SERVER_REQUEST,
+          MiniRaftClusterWithGrpc.SEND_SERVER_REQUEST_INJECTION);
+    }
+    JavaUtils.attempt(() -> {
+      assertTrue(leader.getRaftLog().getLastCommittedIndex() >= startupIndex);
+      assertTrue(follower.getRaftLog().getLastCommittedIndex() >= startupIndex);
+    }, 100, HUNDRED_MILLIS, "leader and follower committed startup entry", LOG);
+    return leader.getId();
   }
 
   private static CompletableFuture<Message> read(RaftServer.Division server, RaftClient client, boolean local)
