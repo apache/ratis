@@ -253,7 +253,7 @@ class TestReadIndexBatching {
   }
 
   @Test
-  void testCloseFromCompletionCallback() throws Exception {
+  void testBatcherCloseFromCompletionCallback() throws Exception {
     final CapturingExecutor executor = new CapturingExecutor();
     final AtomicInteger readIndexCount = new AtomicInteger();
     final ReadIndexReplyProto reply = ReadIndexReplyProto.getDefaultInstance();
@@ -432,41 +432,43 @@ class TestReadIndexBatching {
   @ParameterizedTest
   @ValueSource(ints = {1, 2, 4})
   void testCompletionScheduleFailureClosesBatching(int maxInFlight) throws Exception {
-    final CapturingExecutor executor = new CapturingExecutor();
-    final CompletableFuture<ReadIndexReplyProto> readIndexFuture = new CompletableFuture<>();
-    final AtomicInteger readIndexCount = new AtomicInteger();
+    final CapturingExecutor dispatch = new CapturingExecutor();
+    final CapturingExecutor completion = new CapturingExecutor();
+    final List<CompletableFuture<ReadIndexReplyProto>> rpcs = new ArrayList<>();
     final ReadIndexBatching batching = new ReadIndexBatching(
-        executor, executor, 4096, maxInFlight, (clientId, readRequestType) -> {
-      readIndexCount.incrementAndGet();
-      return readIndexFuture;
+        dispatch, completion, 4096, maxInFlight, (clientId, readRequestType) -> {
+      final CompletableFuture<ReadIndexReplyProto> rpc = new CompletableFuture<>();
+      rpcs.add(rpc);
+      return rpc;
     });
     final List<CompletableFuture<ReadIndexReplyProto>> replies = new ArrayList<>();
     for (int i = 0; i < maxInFlight; i++) {
       replies.add(batching.submit(null, null));
-      executor.runNext();
+      dispatch.runNext();
     }
     replies.add(batching.submit(null, null));
-    Assertions.assertEquals(maxInFlight, readIndexCount.get());
+    Assertions.assertEquals(maxInFlight, rpcs.size());
 
-    executor.rejectNewTasks();
-    readIndexFuture.complete(ReadIndexReplyProto.getDefaultInstance());
+    completion.rejectNewTasks();
+    rpcs.get(0).complete(ReadIndexReplyProto.getDefaultInstance());
 
     for (CompletableFuture<ReadIndexReplyProto> reply : replies) {
       assertReadIndexException(reply);
     }
-    Assertions.assertEquals(maxInFlight, readIndexCount.get());
+    Assertions.assertEquals(0, dispatch.getTaskCount());
     assertReadIndexException(batching.submit(null, null));
   }
 
   @ParameterizedTest
   @ValueSource(ints = {2, 4})
   void testBoundsInFlightBatchesAndCompletesOutOfOrder(int maxInFlight) throws Exception {
-    final CapturingExecutor executor = new CapturingExecutor();
+    final CapturingExecutor dispatch = new CapturingExecutor();
+    final CapturingExecutor completion = new CapturingExecutor();
     final List<ClientId> sent = new ArrayList<>();
     final ReadRequestTypeProto readRequestType = RaftClientRequest.readRequestType().getRead();
     final List<CompletableFuture<ReadIndexReplyProto>> rpcs = new ArrayList<>();
     final ReadIndexBatching batching = new ReadIndexBatching(
-        executor, executor, 4096, maxInFlight, (clientId, type) -> {
+        dispatch, completion, 4096, maxInFlight, (clientId, type) -> {
       sent.add(clientId);
       Assertions.assertSame(readRequestType, type);
       final CompletableFuture<ReadIndexReplyProto> rpc = new CompletableFuture<>();
@@ -482,27 +484,25 @@ class TestReadIndexBatching {
         replies.add(batching.submit(clientId, readRequestType));
       }
       if (i < maxInFlight) {
-        Assertions.assertEquals(1, executor.getTaskCount());
-        executor.runNext();
+        Assertions.assertEquals(1, dispatch.getTaskCount());
+        dispatch.runNext();
         Assertions.assertEquals(i + 1, rpcs.size());
         Assertions.assertSame(clientIds.get(2 * i), sent.get(i));
       }
     }
-    Assertions.assertEquals(0, executor.getTaskCount());
+    Assertions.assertEquals(0, dispatch.getTaskCount());
 
     final ReadIndexReplyProto laterReply = ReadIndexReplyProto.newBuilder().setReadIndex(10L * maxInFlight).build();
     rpcs.get(maxInFlight - 1).complete(laterReply);
+    dispatch.runNext();
+    Assertions.assertEquals(maxInFlight + 1, rpcs.size());
+    Assertions.assertSame(clientIds.get(2 * maxInFlight), sent.get(maxInFlight));
     Assertions.assertFalse(replies.get(2 * (maxInFlight - 1)).isDone());
-    Assertions.assertEquals(maxInFlight, rpcs.size());
-    executor.runNext();
+
+    completion.runNext();
     Assertions.assertSame(laterReply, replies.get(2 * (maxInFlight - 1)).get(5, TimeUnit.SECONDS));
     Assertions.assertSame(laterReply, replies.get(2 * (maxInFlight - 1) + 1).get(5, TimeUnit.SECONDS));
     Assertions.assertFalse(replies.get(0).isDone());
-
-    executor.runNext();
-    Assertions.assertEquals(maxInFlight + 1, rpcs.size());
-    Assertions.assertSame(clientIds.get(2 * maxInFlight), sent.get(maxInFlight));
-    Assertions.assertEquals(0, executor.getTaskCount());
 
     for (int i = 0; i <= maxInFlight; i++) {
       if (i == maxInFlight - 1) {
@@ -510,11 +510,12 @@ class TestReadIndexBatching {
       }
       final ReadIndexReplyProto reply = ReadIndexReplyProto.newBuilder().setReadIndex(10L * (i + 1)).build();
       rpcs.get(i).complete(reply);
-      executor.runNext();
+      completion.runNext();
       Assertions.assertSame(reply, replies.get(2 * i).get(5, TimeUnit.SECONDS));
       Assertions.assertSame(reply, replies.get(2 * i + 1).get(5, TimeUnit.SECONDS));
     }
-    Assertions.assertEquals(0, executor.getTaskCount());
+    Assertions.assertEquals(0, dispatch.getTaskCount());
+    Assertions.assertEquals(0, completion.getTaskCount());
   }
 
   @Test
@@ -600,13 +601,14 @@ class TestReadIndexBatching {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void testReadIndexFailuresAreBatchLocal(boolean synchronousFailure) throws Exception {
-    final CapturingExecutor executor = new CapturingExecutor();
+    final CapturingExecutor dispatch = new CapturingExecutor();
+    final CapturingExecutor completion = new CapturingExecutor();
     final AtomicInteger readIndexCount = new AtomicInteger();
     final CompletableFuture<ReadIndexReplyProto> firstRpc = new CompletableFuture<>();
     final RuntimeException failure = new RuntimeException("read index failed");
     final ReadIndexReplyProto success = ReadIndexReplyProto.getDefaultInstance();
     final ReadIndexBatching batching = new ReadIndexBatching(
-        executor, executor, 4096, 2, (clientId, readRequestType) -> {
+        dispatch, completion, 4096, 2, (clientId, readRequestType) -> {
       final int count = readIndexCount.incrementAndGet();
       if (count == 1) {
         return firstRpc;
@@ -621,28 +623,28 @@ class TestReadIndexBatching {
       return CompletableFuture.completedFuture(success);
     });
     final CompletableFuture<ReadIndexReplyProto> first = batching.submit(null, null);
-    executor.runNext();
+    dispatch.runNext();
     final CompletableFuture<ReadIndexReplyProto> second = batching.submit(null, null);
-    executor.runNext();
+    dispatch.runNext();
     final CompletableFuture<ReadIndexReplyProto> third = batching.submit(null, null);
-    Assertions.assertEquals(2, readIndexCount.get());
+    dispatch.runNext();
+    Assertions.assertEquals(3, readIndexCount.get());
     Assertions.assertFalse(second.isDone());
 
-    executor.runNext();
+    completion.runNext();
     Assertions.assertSame(failure,
         Assertions.assertThrows(ExecutionException.class, () -> second.get(5, TimeUnit.SECONDS)).getCause());
     Assertions.assertFalse(first.isDone());
     Assertions.assertFalse(third.isDone());
-    executor.runNext();
-    Assertions.assertEquals(3, readIndexCount.get());
-    executor.runNext();
+    completion.runNext();
     Assertions.assertSame(success, third.get(5, TimeUnit.SECONDS));
     Assertions.assertFalse(first.isDone());
 
     firstRpc.complete(success);
-    executor.runNext();
+    completion.runNext();
     Assertions.assertSame(success, first.get(5, TimeUnit.SECONDS));
-    Assertions.assertEquals(0, executor.getTaskCount());
+    Assertions.assertEquals(0, dispatch.getTaskCount());
+    Assertions.assertEquals(0, completion.getTaskCount());
   }
 
   @Test
@@ -697,13 +699,14 @@ class TestReadIndexBatching {
 
   @Test
   void testCloseDuringBatchCompletionSettlesRemainingMembers() throws Exception {
-    final CapturingExecutor executor = new CapturingExecutor();
+    final CapturingExecutor dispatch = new CapturingExecutor();
+    final CapturingExecutor completion = new CapturingExecutor();
     final CompletableFuture<ReadIndexReplyProto> rpc = new CompletableFuture<>();
     final ReadIndexBatching batching = new ReadIndexBatching(
-        executor, executor, 4096, 1, (clientId, readRequestType) -> rpc);
+        dispatch, completion, 4096, 1, (clientId, readRequestType) -> rpc);
     final CompletableFuture<ReadIndexReplyProto> first = batching.submit(null, null);
     final CompletableFuture<ReadIndexReplyProto> second = batching.submit(null, null);
-    executor.runNext();
+    dispatch.runNext();
     final CompletableFuture<ReadIndexReplyProto> queued = batching.submit(null, null);
 
     final CountDownLatch completing = new CountDownLatch(1);
@@ -714,7 +717,7 @@ class TestReadIndexBatching {
     });
     final ReadIndexReplyProto reply = ReadIndexReplyProto.getDefaultInstance();
     rpc.complete(reply);
-    final CompletableFuture<Void> completion = CompletableFuture.runAsync(executor::runNext);
+    final CompletableFuture<Void> completingBatch = CompletableFuture.runAsync(completion::runNext);
     try {
       Assertions.assertTrue(completing.await(5, TimeUnit.SECONDS));
       batching.close();
@@ -723,13 +726,14 @@ class TestReadIndexBatching {
       assertReadIndexException(queued);
     } finally {
       resume.complete(null);
-      completion.get(5, TimeUnit.SECONDS);
+      completingBatch.get(5, TimeUnit.SECONDS);
       continuation.get(5, TimeUnit.SECONDS);
       batching.close();
     }
-    executor.runNext();
+    dispatch.runNext();
     assertReadIndexException(second);
-    Assertions.assertEquals(0, executor.getTaskCount());
+    Assertions.assertEquals(0, dispatch.getTaskCount());
+    Assertions.assertEquals(0, completion.getTaskCount());
   }
 
   @Test
@@ -771,12 +775,13 @@ class TestReadIndexBatching {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void testConcurrentSubmittersTerminate(boolean closeWhileSubmitting) throws Exception {
-    final ExecutorService executor = Executors.newFixedThreadPool(4);
+    final ExecutorService dispatch = Executors.newSingleThreadExecutor();
+    final ExecutorService completion = Executors.newFixedThreadPool(4);
     final ExecutorService submitters = Executors.newFixedThreadPool(4);
     final CountDownLatch start = new CountDownLatch(1);
     final CountDownLatch submitted = new CountDownLatch(4);
     final ReadIndexReplyProto reply = ReadIndexReplyProto.getDefaultInstance();
-    final ReadIndexBatching batching = new ReadIndexBatching(executor, executor, 4096, 2,
+    final ReadIndexBatching batching = new ReadIndexBatching(dispatch, completion, 4096, 2,
         (clientId, readRequestType) -> CompletableFuture.completedFuture(reply));
     final List<CompletableFuture<List<CompletableFuture<ReadIndexReplyProto>>>> submissions = new ArrayList<>();
     try {
@@ -818,9 +823,11 @@ class TestReadIndexBatching {
       start.countDown();
       batching.close();
       submitters.shutdownNow();
-      executor.shutdownNow();
+      dispatch.shutdownNow();
+      completion.shutdownNow();
       Assertions.assertTrue(submitters.awaitTermination(5, TimeUnit.SECONDS));
-      Assertions.assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+      Assertions.assertTrue(dispatch.awaitTermination(5, TimeUnit.SECONDS));
+      Assertions.assertTrue(completion.awaitTermination(5, TimeUnit.SECONDS));
     }
   }
 
