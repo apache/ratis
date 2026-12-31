@@ -352,6 +352,39 @@ public interface RaftServerConfigKeys {
       static void setGap(RaftProperties properties, long gap) {
         setLong(properties::setLong, GAP_KEY, gap, requireMin(0L));
       }
+
+      interface Batch {
+        String PREFIX = ReadIndex.PREFIX + ".batch";
+
+        String ENABLED_KEY = PREFIX + ".enabled";
+        boolean ENABLED_DEFAULT = false;
+        static boolean enabled(RaftProperties properties) {
+          return getBoolean(properties::getBoolean, ENABLED_KEY, ENABLED_DEFAULT, getDefaultLog());
+        }
+        static void setEnabled(RaftProperties properties, boolean enabled) {
+          setBoolean(properties::setBoolean, ENABLED_KEY, enabled);
+        }
+
+        /** Maximum queued reads and retained batch members per division, read when the division is created. */
+        String ELEMENT_LIMIT_KEY = PREFIX + ".element-limit";
+        int ELEMENT_LIMIT_DEFAULT = 4096;
+        static int elementLimit(RaftProperties properties) {
+          return getInt(properties::getInt, ELEMENT_LIMIT_KEY, ELEMENT_LIMIT_DEFAULT, getDefaultLog(), requireMin(1));
+        }
+        static void setElementLimit(RaftProperties properties, int limit) {
+          setInt(properties::setInt, ELEMENT_LIMIT_KEY, limit, requireMin(1));
+        }
+
+        /** Maximum number of outstanding batched ReadIndex RPCs per division. */
+        String MAX_IN_FLIGHT_KEY = PREFIX + ".max-in-flight";
+        int MAX_IN_FLIGHT_DEFAULT = 1;
+        static int maxInFlight(RaftProperties properties) {
+          return getInt(properties::getInt, MAX_IN_FLIGHT_KEY, MAX_IN_FLIGHT_DEFAULT, getDefaultLog(), requireMin(1));
+        }
+        static void setMaxInFlight(RaftProperties properties, int maxInFlight) {
+          setInt(properties::setInt, MAX_IN_FLIGHT_KEY, maxInFlight, requireMin(1));
+        }
+      }
     }
   }
 

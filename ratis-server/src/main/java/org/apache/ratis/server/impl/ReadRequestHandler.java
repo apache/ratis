@@ -20,6 +20,7 @@ package org.apache.ratis.server.impl;
 import org.apache.ratis.client.impl.ClientProtoUtils;
 import org.apache.ratis.client.impl.OrderedAsync;
 import org.apache.ratis.conf.RaftProperties;
+import org.apache.ratis.proto.RaftProtos.RaftPeerRole;
 import org.apache.ratis.proto.RaftProtos.ReadIndexReplyProto;
 import org.apache.ratis.proto.RaftProtos.ReadIndexRequestProto;
 import org.apache.ratis.proto.RaftProtos.ReadRequestTypeProto;
@@ -39,8 +40,11 @@ import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.leader.LogAppender;
 import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.statemachine.StateMachine;
+import org.apache.ratis.util.CodeInjectionForTesting;
+import org.apache.ratis.util.ConcurrentUtils;
 import org.apache.ratis.util.JavaUtils;
 import org.apache.ratis.util.LifeCycle;
+import org.apache.ratis.util.TimeDuration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -49,6 +53,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 
 import static org.apache.ratis.server.impl.ServerProtoUtils.toReadIndexReplyProto;
 import static org.apache.ratis.server.impl.ServerProtoUtils.toReadIndexRequestProto;
@@ -62,6 +67,8 @@ class ReadRequestHandler {
   private final StateMachine stateMachine;
   private final RaftServerConfigKeys.Read.Option readOption;
   private final boolean waitForApplyOnStaleRead;
+  private final ExecutorService readIndexExecutor;
+  private final ReadIndexBatching readIndexBatching;
   private final boolean useRepliedIndex;
   // Updates and resets hold the server lock. Queries read this value without taking the lock.
   private volatile long leaderCommit = RaftLog.INVALID_LOG_INDEX;
@@ -74,6 +81,16 @@ class ReadRequestHandler {
     this.stateMachine = server.getStateMachine();
     this.readOption = RaftServerConfigKeys.Read.option(properties);
     this.waitForApplyOnStaleRead = RaftServerConfigKeys.Read.StaleRead.waitForApplyEnabled(properties);
+    if (RaftServerConfigKeys.Read.ReadIndex.Batch.enabled(properties)) {
+      this.readIndexExecutor = ConcurrentUtils.newCachedThreadPool(1,
+          ConcurrentUtils.newThreadFactory(server.getId() + "-read-index"));
+      this.readIndexBatching = new ReadIndexBatching(readIndexExecutor, server.getClientExecutor(),
+          RaftServerConfigKeys.Read.ReadIndex.Batch.elementLimit(properties),
+          RaftServerConfigKeys.Read.ReadIndex.Batch.maxInFlight(properties), this::sendReadIndexAsyncImpl);
+    } else {
+      this.readIndexExecutor = null;
+      this.readIndexBatching = null;
+    }
     this.useRepliedIndex = readOption == RaftServerConfigKeys.Read.Option.LINEARIZABLE
         && RaftServerConfigKeys.Read.ReadIndex.type(properties) == Type.REPLIED_INDEX;
 
@@ -87,6 +104,18 @@ class ReadRequestHandler {
 
   RaftGroupMemberId getMemberId() {
     return state.getMemberId();
+  }
+
+  void closeReadIndexBatching() {
+    if (readIndexBatching != null) {
+      readIndexBatching.close();
+    }
+  }
+
+  void shutdownReadIndexExecutor(TimeDuration waitTime) {
+    if (readIndexExecutor != null) {
+      ConcurrentUtils.shutdownAndWait(waitTime, readIndexExecutor);
+    }
   }
 
   void resetLeaderCommit() {
@@ -159,12 +188,40 @@ class ReadRequestHandler {
 
   private CompletableFuture<ReadIndexReplyProto> sendReadIndexAsync(
       ClientId clientId, ReadRequestTypeProto readRequestType) {
-    final ReadException readException = getReadExceptionIfInstallingSnapshot("to send readIndex request");
-    if (readException != null) {
-      return JavaUtils.completeExceptionally(readException);
+    // A batched ReadIndex carries only one client ID. Read-after-write requests retain
+    // their own write-index checks and bypass batching, including global read-after-write.
+    if (readIndexBatching == null || readRequestType.getReadAfterWriteConsistent()) {
+      return sendReadIndexAsyncImpl(clientId, readRequestType);
     }
-    final RaftPeerId leaderId = server.getInfo().getLeaderId();
-    if (leaderId == null) {
+    final RaftPeerRole role = server.getRole().getCurrentRole();
+    if (role == RaftPeerRole.FOLLOWER || role == RaftPeerRole.LISTENER) {
+      // Reject before admission. Snapshot installation can also start while the batch is queued.
+      final ReadException ex = getReadExceptionIfInstallingSnapshot("to send readIndex request");
+      return ex != null ? JavaUtils.completeExceptionally(ex) : readIndexBatching.submit(clientId, readRequestType);
+    }
+    return sendReadIndexAsyncImpl(clientId, readRequestType);
+  }
+
+  private CompletableFuture<ReadIndexReplyProto> sendReadIndexAsyncImpl(
+      ClientId clientId, ReadRequestTypeProto readRequestType) {
+    final ReadException ex = getReadExceptionIfInstallingSnapshot("to send readIndex request");
+    if (ex != null) {
+      return JavaUtils.completeExceptionally(ex);
+    }
+    RaftPeerId leaderId = server.getInfo().getLeaderId();
+    if (server.getId().equals(leaderId)) {
+      // Promotion may race with routing or a queued batch. Recheck under the role transition monitor.
+      final LeaderStateImpl leader;
+      synchronized (server) {
+        leader = server.getRole().getLeaderState().orElse(null);
+        leaderId = leader == null ? server.getInfo().getLeaderId() : null;
+      }
+      if (leader != null) {
+        return getReadIndex(clientId, readRequestType, leader)
+            .thenApply(index -> toReadIndexReplyProto(server.getId(), getMemberId(), true, index));
+      }
+    }
+    if (leaderId == null || server.getId().equals(leaderId)) {
       return JavaUtils.completeExceptionally(new ReadIndexException(getMemberId() + ": Leader is unknown."));
     }
     final ReadIndexRequestProto request = toReadIndexRequestProto(clientId, readRequestType, getMemberId(), leaderId);
@@ -305,6 +362,7 @@ class ReadRequestHandler {
     server.assertLifeCycleState(LifeCycle.States.RUNNING);
 
     final RaftPeerId peerId = RaftPeerId.valueOf(request.getServerRequest().getRequestorId());
+    CodeInjectionForTesting.execute(RaftServerImpl.READ_INDEX, server.getId(), peerId, request);
 
     final LeaderStateImpl leader = server.getRole().getLeaderState().orElse(null);
     if (leader == null) {

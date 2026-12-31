@@ -183,7 +183,7 @@ if it fails to receive any RPC responses from this peer within this specified ti
   
 * `Read.Option.LINEARIZABLE` - Use ReadIndex (see Raft Paper section 6.4):
   * It provides linearizability.
-  * All the leader and the followers can serve read requests.
+  * The leader, followers, and listeners can serve read requests.
 
 --------------------------------------------------------------------------------
 
@@ -267,6 +267,55 @@ See [Linearizable reads](concept/integration.md#linearizable-reads) for embedded
 | **Description** | if `Read.ReadIndex.Type` is `REPLIED_INDEX`, the interval at which held write replies are flushed to clients and ReadIndex is advanced     |
 | **Type**        | TimeDuration                                                                                                                                |
 | **Default**     | 10ms                                                                                                                                        |
+
+| **Property**    | `raft.server.read.read-index.batch.enabled`                                       |
+|:----------------|:----------------------------------------------------------------------------------|
+| **Description** | whether followers and listeners batch ReadIndex RPCs for plain linearizable reads |
+| **Type**        | boolean                                                                           |
+| **Default**     | false                                                                             |
+
+| **Property**    | `raft.server.read.read-index.batch.element-limit` |
+|:----------------|:--------------------------------------------------|
+| **Description** | maximum admitted ReadIndex requests per division, including queued reads and retained batch members |
+| **Type**        | positive int                                      |
+| **Default**     | 4096                                              |
+
+| **Property**    | `raft.server.read.read-index.batch.max-in-flight` |
+|:----------------|:-------------------------------------------------|
+| **Description** | maximum number of outstanding batched ReadIndex RPCs per Raft division |
+| **Type**        | positive int                                     |
+| **Default**     | 1                                                |
+
+When ReadIndex batching is enabled, each follower or listener sends a single
+ReadIndex request to the leader for all plain linearizable reads queued when
+the batch is drained. The queue is detached before sending, so later arrivals
+belong to another batch. There is no wait to fill a batch.
+Read-after-write requests bypass batching so that the leader can evaluate
+each request's client-specific write index.
+
+Each division uses a single worker to dispatch asynchronous ReadIndex RPCs.
+The worker starts on demand and expires after 60 seconds of inactivity.
+When all RPC slots are occupied, admitted reads remain queued until an RPC
+succeeds or fails. The limit does not change gRPC channel selection.
+
+Each RPC result releases its slot before one task on the division's client
+executor completes the batch's ReadIndex futures. Batches may finish out of
+order even with one RPC slot. Synchronous callbacks can delay other work on
+the client executor but do not occupy the dispatch worker.
+
+The element limit is configured when the division is created. It counts queued
+requests and all members of active batches until their batch completion finishes.
+Detaching the queue into a batch, completing an individual future, or cancelling
+a future does not return admission capacity early. Requests beyond the limit
+fail immediately with `ResourceUnavailableException`; admitted requests continue
+normally and the batcher remains open. No retry or blocking admission is performed
+inside the batcher.
+
+Admission capacity is returned after batch completion, including RPC failure,
+or released during shutdown cleanup. This is a request-count limit for the
+ReadIndex batching stage, not a QPS or byte limit. It does not cover read-after-write
+requests or other paths that bypass batching, subsequent applied-index waits, or
+state-machine queries. Queued-read expiration and cancellation cleanup are unchanged.
 
 | **Property**    | `raft.server.read.leader.heartbeat-check.enabled` |
 |:----------------|:--------------------------------------------------|

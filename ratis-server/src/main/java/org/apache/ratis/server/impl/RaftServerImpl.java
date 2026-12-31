@@ -145,6 +145,7 @@ class RaftServerImpl implements RaftServer.Division,
   static final String APPEND_ENTRIES = CLASS_NAME + ".appendEntries";
   static final String INSTALL_SNAPSHOT = CLASS_NAME + ".installSnapshot";
   static final String APPEND_TRANSACTION = CLASS_NAME + ".appendTransaction";
+  static final String READ_INDEX = CLASS_NAME + ".readIndexAsync";
   static final String LOG_SYNC = APPEND_ENTRIES + ".logComplete";
   static final String APPEND_ENTRIES_BEFORE_APPEND_LOG = APPEND_ENTRIES + ".beforeAppendLog";
   static final String START_LEADER_ELECTION = CLASS_NAME + ".startLeaderElection";
@@ -284,7 +285,6 @@ class RaftServerImpl implements RaftServer.Division,
     this.snapshotRequestHandler = new SnapshotManagementRequestHandler(this);
     this.snapshotInstallationHandler = new SnapshotInstallationHandler(this, properties);
     this.electionRequestHandler = new ElectionRequestHandler(this);
-    this.readRequestHandler = new ReadRequestHandler(this, properties);
     this.appendEntriesHandler = new AppendEntriesHandler(this, properties);
 
     this.serverExecutor = ConcurrentUtils.newThreadPoolWithMax(
@@ -295,6 +295,7 @@ class RaftServerImpl implements RaftServer.Division,
         RaftServerConfigKeys.ThreadPool.clientCached(properties),
         RaftServerConfigKeys.ThreadPool.clientSize(properties),
         id + "-client");
+    this.readRequestHandler = new ReadRequestHandler(this, properties);
     this.threadGroup = new ThreadGroup(proxy.getThreadGroup(), getMemberId().toString());
 
     this.closeFuture.whenComplete((allServers, e) -> {
@@ -564,6 +565,11 @@ class RaftServerImpl implements RaftServer.Division,
         LOG.info("{}: shutdown this division normally.", getMemberId());
       }
       try {
+        readRequestHandler.closeReadIndexBatching();
+      } catch (Exception e) {
+        LOG.warn("{}: Failed to close ReadIndexBatching", getMemberId(), e);
+      }
+      try {
         jmxAdapter.unregister();
       } catch (Exception e) {
         LOG.warn("{}: Failed to un-register RaftServer JMX bean", getMemberId(), e);
@@ -594,6 +600,11 @@ class RaftServerImpl implements RaftServer.Division,
         RaftServerMetricsImpl.removeRaftServerMetrics(getMemberId());
       } catch (Exception e) {
         LOG.warn("{}: Failed to unregister metric", getMemberId(), e);
+      }
+      try {
+        readRequestHandler.shutdownReadIndexExecutor(executorShutdownWait);
+      } catch (Exception e) {
+        LOG.warn("{}: Failed to shutdown readIndexExecutor", getMemberId(), e);
       }
       try {
         ConcurrentUtils.shutdownAndWait(executorShutdownWait, clientExecutor);
@@ -1561,6 +1572,10 @@ class RaftServerImpl implements RaftServer.Division,
 
   ExecutorService getServerExecutor() {
     return serverExecutor;
+  }
+
+  Executor getClientExecutor() {
+    return clientExecutor;
   }
 
   @Override
