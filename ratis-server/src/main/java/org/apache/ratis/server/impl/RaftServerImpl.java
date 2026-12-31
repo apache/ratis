@@ -543,10 +543,10 @@ class RaftServerImpl implements RaftServer.Division,
     if (newState != State.CLOSING) {
       return;
     }
-    if (cause == null && !ReadIndexBatching.isCompletingBatch()) {
+    if (cause == null) {
       closeImpl(null, allServers);
     } else {
-      // The caller may hold the server lock or run on an executor that closeImpl must stop.
+      // Close on failure: The caller may hold the server lock or run on an executor that closeImpl must stop
       Daemon.newBuilder()
           .setName(getMemberId() + "-close")
           .setThreadGroup(threadGroup)

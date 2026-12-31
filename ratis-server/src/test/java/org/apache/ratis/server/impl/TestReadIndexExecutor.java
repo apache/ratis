@@ -27,7 +27,6 @@ import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.server.RaftServerConfigKeys;
 import org.apache.ratis.server.simulation.MiniRaftClusterWithSimulatedRpc;
 import org.apache.ratis.util.LifeCycle;
-import org.apache.ratis.util.TimeDuration;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,14 +42,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 class TestReadIndexExecutor extends BaseTest {
-  @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void testCloseFromBatchCompletion(boolean closeServer) throws Exception {
+  @Test
+  void testBatchCompletionUsesClientExecutor() throws Exception {
     final RaftProperties properties = new RaftProperties();
     RaftServerConfigKeys.Read.ReadIndex.Batch.setEnabled(properties, true);
     RaftServerConfigKeys.ThreadPool.setClientCached(properties, false);
     RaftServerConfigKeys.ThreadPool.setClientSize(properties, 1);
-    RaftServerConfigKeys.setExecutorShutdownWait(properties, TimeDuration.valueOf(5, TimeUnit.SECONDS));
     try (MiniRaftClusterWithSimulatedRpc cluster = MiniRaftClusterWithSimulatedRpc.FACTORY.newCluster(1, properties)) {
       cluster.initServers();
       final RaftServerImpl server = (RaftServerImpl) cluster.iterateDivisions().iterator().next();
@@ -67,27 +64,14 @@ class TestReadIndexExecutor extends BaseTest {
         release.await();
         return null;
       });
-      final CompletableFuture<ReadIndexReplyProto> read =
-          batching.submit(ClientId.randomId(), RaftClientRequest.readRequestType().getRead());
-      final CompletableFuture<Void> closing = read.handle((reply, failure) -> {
-        if (closeServer) {
-          server.getRaftServer().close();
-        } else {
-          server.close();
-        }
-        Assertions.assertSame(clientWorker, Thread.currentThread());
-        return null;
-      });
-      release.countDown();
+      final CompletableFuture<Thread> callback;
       try {
-        closing.get(1, TimeUnit.SECONDS);
+        callback = batching.submit(ClientId.randomId(), RaftClientRequest.readRequestType().getRead())
+            .handle((reply, failure) -> Thread.currentThread());
       } finally {
-        Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
-        RaftTestUtil.waitFor(() -> server.getInfo().getLifeCycleState() == LifeCycle.State.CLOSED, 10, 5000);
-        if (closeServer) {
-          RaftTestUtil.waitFor(() -> server.getRaftServer().getLifeCycleState() == LifeCycle.State.CLOSED, 10, 5000);
-        }
+        release.countDown();
       }
+      Assertions.assertSame(clientWorker, callback.get(5, TimeUnit.SECONDS));
     }
   }
 

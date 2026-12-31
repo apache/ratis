@@ -99,7 +99,6 @@ import java.util.function.BiFunction;
  * </ul>
  */
 class ReadIndexBatching {
-  private static final ThreadLocal<Boolean> IN_COMPLETION = new ThreadLocal<>();
   private final Executor dispatchExecutor;
   private final Executor completionExecutor;
   private final int elementLimit;
@@ -127,10 +126,6 @@ class ReadIndexBatching {
     this.elementLimit = elementLimit;
     this.maxInFlight = maxInFlight;
     this.readIndexAsyncImpl = readIndexAsyncImpl;
-  }
-
-  static boolean isCompletingBatch() {
-    return Boolean.TRUE.equals(IN_COMPLETION.get());
   }
 
   CompletableFuture<ReadIndexReplyProto> submit(ClientId clientId, ReadRequestTypeProto readRequestType) {
@@ -243,12 +238,9 @@ class ReadIndexBatching {
   }
 
   private void complete(Batch batch, ReadIndexReplyProto reply, Throwable throwable) {
-    // A synchronous callback may close the division, which waits for the client executor.
-    IN_COMPLETION.set(true);
     try {
       batch.complete(reply, throwable == null ? null : JavaUtils.unwrapCompletionException(throwable));
     } finally {
-      IN_COMPLETION.remove();
       synchronized (this) {
         if (activeBatches.remove(batch)) {
           admitted -= batch.pending.size();
