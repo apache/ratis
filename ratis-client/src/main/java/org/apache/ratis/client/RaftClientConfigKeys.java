@@ -61,6 +61,26 @@ public interface RaftClientConfigKeys {
         TimeDuration timeoutDuration) {
       setTimeDuration(properties::setTimeDuration, WATCH_REQUEST_TIMEOUT_KEY, timeoutDuration);
     }
+
+    /**
+     * The oldest write request the client will still retry.
+     * The age of a request is measured from its first attempt to the moment a retry is about to be sent.
+     * <p>
+     * A write retried after the server has dropped it from its retry cache could be applied twice.
+     * Therefore, this value should be less than raft.server.retrycache.expirytime;
+     * the client cannot check it since the two values are set separately.
+     */
+    String MAX_RETRY_AGE_KEY = PREFIX + ".request.max-retry-age";
+    TimeDuration MAX_RETRY_AGE_DEFAULT = TimeDuration.valueOf(60, TimeUnit.SECONDS);
+
+    static TimeDuration maxRetryAge(RaftProperties properties) {
+      return getTimeDuration(properties.getTimeDuration(MAX_RETRY_AGE_DEFAULT.getUnit()),
+          MAX_RETRY_AGE_KEY, MAX_RETRY_AGE_DEFAULT, getDefaultLog());
+    }
+
+    static void setMaxRetryAge(RaftProperties properties, TimeDuration maxRetryAge) {
+      setTimeDuration(properties::setTimeDuration, MAX_RETRY_AGE_KEY, maxRetryAge);
+    }
   }
 
   interface Async {

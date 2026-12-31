@@ -221,6 +221,12 @@ public final class OrderedAsync {
       LOG.debug("{} newRequest returns null", pending);
       return;
     }
+    final IOException tooOld = client.checkRetryAge(pending, request);
+    if (tooOld != null) {
+      // the same as when the retry policy gives up: the following requests must fail to keep the order
+      failAllAsyncRequests(request, tooOld);
+      return;
+    }
 
     if (getSlidingWindow(request).getWindow().isFirst(pending.getSeqNum())) {
       Preconditions.assertTrue(request.getSlidingWindowEntry().getIsFirst(),
