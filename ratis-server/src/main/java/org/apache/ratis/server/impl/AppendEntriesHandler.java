@@ -118,6 +118,7 @@ class AppendEntriesHandler {
         + toAppendEntriesRequestString(proto, stateMachine::toStateMachineLogEntryString));
 
     final long leaderTerm = proto.getLeaderTerm();
+    final long commitIndex = effectiveCommitIndex(proto.getLeaderCommit(), previous, entries.size());
     final long followerCommit = state.getLog().getLastCommittedIndex();
     final long appliedIndex = state.getLastAppliedIndex();
     final Optional<FollowerState> followerState;
@@ -160,6 +161,8 @@ class AppendEntriesHandler {
       }
 
       state.updateConfiguration(entries);
+      // Record the advertisement under the server lock so a delayed append cannot restore it after a leader change.
+      server.getReadRequestHandler().updateLeaderCommit(commitIndex);
     }
     future.join();
     final CompletableFuture<Void> appendFuture = entries.isEmpty()? CompletableFuture.completedFuture(null)
@@ -177,7 +180,6 @@ class AppendEntriesHandler {
       }
     }
 
-    final long commitIndex = effectiveCommitIndex(proto.getLeaderCommit(), previous, entries.size());
     final long matchIndex = isHeartbeat? RaftLog.INVALID_LOG_INDEX: entries.get(entries.size() - 1).getIndex();
     return appendFuture.whenCompleteAsync((r, t) -> {
       if  (t != null) {

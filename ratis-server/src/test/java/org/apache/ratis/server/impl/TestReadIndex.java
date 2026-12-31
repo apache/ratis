@@ -39,6 +39,7 @@ import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.ServerNotReadyException;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.server.RaftServerConfigKeys;
+import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.protocol.RaftServerAsynchronousProtocol;
 import org.apache.ratis.server.raftlog.LogProtoUtils;
 import org.apache.ratis.server.raftlog.RaftLog;
@@ -133,6 +134,65 @@ public class TestReadIndex {
     Assertions.assertFalse(read.isDone());
     result.complete(answer);
     Assertions.assertSame(answer, read.get(5, TimeUnit.SECONDS));
+  }
+
+  @Test
+  public void testFollowerReadBeforeSnapshotReload() throws Exception {
+    final RaftProperties properties = new RaftProperties();
+    RaftServerConfigKeys.Read.ReadIndex.setType(properties, Type.REPLIED_INDEX);
+    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE, properties);
+    fixture.reads.getAppliedIndexConsumer().accept(9);
+    fixture.reply.complete(fixture.successReply(9));
+    synchronized (fixture.server) {
+      fixture.handler.updateLeaderCommit(9);
+    }
+
+    // The notification exposed snapshot 10 and installation finished, but the updater has not run yet.
+    when(fixture.server.getState().getSubmittedApplyIndex()).thenReturn(9L);
+    when(fixture.server.getState().getLatestInstalledSnapshotIndex()).thenReturn(10L);
+    final Message query = Message.valueOf("query");
+    final Message answer = Message.valueOf("snapshot");
+    when(fixture.stateMachine.query(query)).thenReturn(CompletableFuture.completedFuture(answer));
+    final CompletableFuture<Message> read = fixture.handler.readOnlyAsync(fixture.clientId,
+        fixture.readType, query, Runnable::run);
+    Assertions.assertInstanceOf(ReadException.class, Assertions.assertThrows(CompletionException.class,
+        read::join).getCause());
+  }
+
+  @Test
+  public void testFollowerReadRequiresCurrentLeaderCommit() throws Exception {
+    final RaftProperties properties = new RaftProperties();
+    RaftServerConfigKeys.Read.ReadIndex.setType(properties, Type.REPLIED_INDEX);
+    final Fixture fixture = new Fixture(RaftServerConfigKeys.Read.Option.LINEARIZABLE, properties);
+    final ServerState state = fixture.server.getState();
+    when(state.getSubmittedApplyIndex()).thenReturn(10L);
+    fixture.reads.getAppliedIndexConsumer().accept(10);
+    fixture.reply.complete(fixture.successReply(9));
+    final Message query = Message.valueOf("query");
+    when(fixture.stateMachine.query(query)).thenReturn(CompletableFuture.completedFuture(Message.EMPTY));
+
+    final RaftClientRequest dummy = RaftClientRequest.newBuilder().setClientId(fixture.clientId)
+        .setServerId(fixture.memberId.getPeerId()).setGroupId(fixture.memberId.getGroupId())
+        .setType(RaftClientRequest.readRequestType(false, false, true)).setMessage(query).build();
+    Assertions.assertTrue(fixture.handler.readAsync(dummy).join().isSuccess());
+    verify(fixture.stateMachine, never()).query(any());
+    verify(state, never()).getSubmittedApplyIndex();
+
+    synchronized (fixture.server) {
+      fixture.handler.updateLeaderCommit(10);
+      fixture.handler.resetLeaderCommit();
+    }
+    final CompletableFuture<Message> read = fixture.handler.readOnlyAsync(fixture.clientId,
+        fixture.readType, query, Runnable::run);
+    Assertions.assertInstanceOf(ReadException.class, Assertions.assertThrows(CompletionException.class,
+        read::join).getCause());
+
+    synchronized (fixture.server) {
+      fixture.handler.updateLeaderCommit(10);
+      fixture.handler.updateLeaderCommit(9);
+    }
+    Assertions.assertSame(Message.EMPTY, fixture.handler.readOnlyAsync(fixture.clientId,
+        fixture.readType, query, Runnable::run).join());
   }
 
   @Test

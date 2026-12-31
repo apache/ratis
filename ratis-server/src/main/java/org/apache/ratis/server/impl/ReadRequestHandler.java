@@ -36,6 +36,7 @@ import org.apache.ratis.protocol.exceptions.ReadIndexException;
 import org.apache.ratis.protocol.exceptions.StaleReadException;
 import org.apache.ratis.protocol.exceptions.StateMachineException;
 import org.apache.ratis.server.RaftServerConfigKeys;
+import org.apache.ratis.server.RaftServerConfigKeys.Read.ReadIndex.Type;
 import org.apache.ratis.server.leader.LogAppender;
 import org.apache.ratis.server.raftlog.RaftLog;
 import org.apache.ratis.statemachine.StateMachine;
@@ -68,6 +69,9 @@ class ReadRequestHandler {
   private final boolean waitForApplyOnStaleRead;
   private final ExecutorService readIndexExecutor;
   private final ReadIndexBatching readIndexBatching;
+  private final boolean useRepliedIndex;
+  // Updates and resets hold the server lock. Queries read this value without taking the lock.
+  private volatile long leaderCommit = RaftLog.INVALID_LOG_INDEX;
 
   private final CompletableFuture<RaftClientReply> dummySuccessReply;
 
@@ -87,6 +91,8 @@ class ReadRequestHandler {
       this.readIndexExecutor = null;
       this.readIndexBatching = null;
     }
+    this.useRepliedIndex = readOption == RaftServerConfigKeys.Read.Option.LINEARIZABLE
+        && RaftServerConfigKeys.Read.ReadIndex.type(properties) == Type.REPLIED_INDEX;
 
     this.dummySuccessReply = CompletableFuture.completedFuture(RaftClientReply.newBuilder()
         .setClientId(ClientId.emptyClientId())
@@ -109,6 +115,41 @@ class ReadRequestHandler {
   void shutdownReadIndexExecutor(TimeDuration waitTime) {
     if (readIndexExecutor != null) {
       ConcurrentUtils.shutdownAndWait(waitTime, readIndexExecutor);
+    }
+  }
+
+  void resetLeaderCommit() {
+    assert Thread.holdsLock(server);
+    leaderCommit = RaftLog.INVALID_LOG_INDEX;
+  }
+
+  void updateLeaderCommit(long index) {
+    assert Thread.holdsLock(server);
+    if (useRepliedIndex && index > leaderCommit) {
+      leaderCommit = index;
+    }
+  }
+
+  private void onReadCompleted() {
+    final LeaderStateImpl leader = server.getRole().getLeaderState().orElse(null);
+    if (leader != null) {
+      leader.onReadCompleted();
+      return;
+    }
+    // notifyInstallSnapshotFromLeader may expose the snapshot while a query is in flight.
+    final ReadException installing = getReadExceptionIfInstallingSnapshot("to complete read");
+    if (installing != null) {
+      throw new CompletionException(installing);
+    }
+    // Installation can advance the follower's commit index beyond the leader's advertised commit index.
+    // Check the installed snapshot index since the updater may not have started reloading it yet.
+    final long submitted = state.getSubmittedApplyIndex();
+    final long installed = state.getLatestInstalledSnapshotIndex();
+    final long advertised = leaderCommit;
+    if (Math.max(submitted, installed) > advertised) {
+      throw new CompletionException(new ReadException(getMemberId() + ": follower is ahead of the leader's advertised"
+          + " commit index " + advertised + " (submitted apply index " + submitted
+          + ", installed snapshot index " + installed + ")"));
     }
   }
 
@@ -227,7 +268,7 @@ class ReadRequestHandler {
     } else {
       throw new IllegalStateException("Unexpected read option: " + readOption);
     }
-    return read.thenComposeAsync(ignored -> stateMachine.query(queryMessage),
+    return read.thenComposeAsync(ignored -> queryStateMachine(queryMessage, readRequestType),
         executor != null ? executor : server.getServerExecutor());
   }
 
@@ -291,7 +332,18 @@ class ReadRequestHandler {
     if (request.getType().getRead().getDummy()) {
       return dummySuccessReply;
     }
-    return processQueryFuture(stateMachine.query(request.getMessage()), request);
+    return processQueryFuture(queryStateMachine(request.getMessage(), request.getType().getRead()), request);
+  }
+
+  private CompletableFuture<Message> queryStateMachine(Message message, ReadRequestTypeProto type) {
+    final CompletableFuture<Message> query = stateMachine.query(message);
+    if (!useRepliedIndex || type.getPreferNonLinearizable()) {
+      return query;
+    }
+    return query.thenApply(result -> {
+      onReadCompleted();
+      return result;
+    });
   }
 
   private CompletableFuture<RaftClientReply> processQueryFuture(

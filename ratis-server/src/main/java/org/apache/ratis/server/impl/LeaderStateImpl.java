@@ -422,9 +422,9 @@ class LeaderStateImpl implements LeaderState {
     this.readIndexType = RaftServerConfigKeys.Read.ReadIndex.type(properties);
     switch (readIndexType) {
     case REPLIED_INDEX:
-      this.replyFlusher = new ReplyFlusher(server.getId(), state.getLastAppliedIndex(),
+      this.replyFlusher = new ReplyFlusher(server.getId(), state::getLastAppliedIndex,
           RaftServerConfigKeys.Read.ReadIndex.repliedIndexBatchInterval(properties));
-      readIndexSupplier = replyFlusher::getRepliedIndex;
+      readIndexSupplier = replyFlusher::getReadIndex;
       break;
     case APPLIED_INDEX:
       // Use the submitted index so that the read index covers every write which may have been replied.
@@ -1207,10 +1207,16 @@ class LeaderStateImpl implements LeaderState {
     return false;
   }
 
+  void onReadCompleted() {
+    // A query can expose writes before their apply futures complete or their replies are flushed.
+    replyFlusher.updateReadIndex(server.getState().getSubmittedApplyIndex());
+  }
+
   /**
    * Obtain the current readIndex for read only requests. See Raft paper section 6.4.
    * 1. Leader makes sure at least one log from current term is committed.
    * 2. Leader record last committed index or applied index or replied index (depending on configuration) as readIndex.
+   *    Preserve any higher index published by an earlier completed query.
    * 3. Leader broadcast heartbeats to followers and waits for acknowledgements.
    * 4. If majority respond success, returns readIndex.
    * @return current readIndex.
