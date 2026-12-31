@@ -234,7 +234,8 @@ public final class RaftClientImpl implements RaftClient {
         () -> "this.leaderId is set to null, leaderId=" + leaderId + ", group=" + group);
     this.repliedCallIds = new RepliedCallIds(clientId);
     this.retryPolicy = Objects.requireNonNull(retryPolicy, "retry policy can't be null");
-    this.maxRetryAge = RaftClientConfigKeys.Rpc.maxRetryAge(properties);
+    this.maxRetryAge = properties != null ? RaftClientConfigKeys.Rpc.maxRetryAge(properties)
+        : RaftClientConfigKeys.Rpc.MAX_RETRY_AGE_DEFAULT;
 
     clientRpc.addRaftPeers(group.getPeers());
     this.clientRpc = clientRpc;
